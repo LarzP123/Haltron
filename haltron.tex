@@ -1,0 +1,2516 @@
+% Haltron language definition. Build with tectonic haltron.tex or run pdflatex twice.
+\documentclass[12pt,a4paper,twoside]{article}
+\usepackage[inner=28mm,outer=23mm,top=27mm,bottom=26mm,headheight=17pt]{geometry}
+\usepackage{amsmath,booktabs}
+\usepackage[hidelinks,bookmarksdepth=2,hypertexnames=false,pdftitle={Haltron language definition},pdfauthor={Haltron project}]{hyperref}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 1pt}
+\setlength{\emergencystretch}{3em}
+\setcounter{tocdepth}{1}
+\newcommand{\kw}[1]{\texttt{#1}}
+\newcounter{para}[subsection]
+\newcommand{\req}{\par\refstepcounter{para}\noindent\llap{\footnotesize\textbf{\thepara}\hspace{7pt}}\ignorespaces}
+\newcommand{\ex}{\par\noindent\textsc{Example}\quad}
+\newcommand{\note}{\par\noindent\textsc{Note}\quad}
+\newcommand{\hd}[1]{\par\smallskip\textbf{#1}\par\nobreak}
+\newcommand{\clause}[1]{\clearpage\section{#1}\markboth{HALTRON \quad / \quad LANGUAGE DEFINITION}{\thesection\quad #1}}
+\newenvironment{syntax}{\par\begingroup\small\setlength{\parskip}{0pt}}{\endgroup}
+\newenvironment{entries}{\begin{description}\setlength{\itemsep}{4pt}}{\end{description}}
+\begin{document}
+{\sffamily\bfseries\LARGE Haltron language definition\par}
+\hrule
+\begingroup
+\small
+\setlength{\parskip}{0pt}
+\tableofcontents
+\endgroup
+\clearpage
+\pagestyle{myheadings}
+\clause{Translation and source organization}
+\subsection{Conceptual phases}
+\req A translation unit consists of a root source and all sources
+reachable through its include directives. The grammar in
+Annex~\ref{grammar} applies together with the constraints in the
+following clauses. A translator shall diagnose a syntax or constraint
+violation. A diagnostic may end translation. A runtime value of
+\kw{err} does not constitute a translation diagnostic.
+\req A translator shall behave as if it performed the following operations,
+subject to the resource limits of the implementation.
+\begin{enumerate}
+\item Read the root file. Recognize line boundaries and discard an initial
+UTF-8 byte order mark. Discover included files as specified below.
+\item Recognize literals and comments. Determine indentation, statement
+boundaries and block membership. Retain source locations for diagnostics.
+\item Expand compact declarations, mappings, conditional commands, result
+slots and other derived forms. Preserve the conditions governing evaluation.
+\item Collect type and subroutine declarations across the unit. Resolve
+field types, formal parameters, places and the parameters each routine may modify.
+\item Validate calls, expressions, layouts and bounds. Select required
+hosted routines. Produce an executable or the requested analysis.
+\end{enumerate}
+\subsection{Source inclusion}
+\req An include directive consists of \kw{include}, a separator and one
+nonempty double-quoted relative path. Directives shall be unindented and
+precede the first declaration in their file. Blank lines and comments may
+precede or separate directives. A directive shall occupy its own line.
+\req Resolve each path against the directory of the containing source.
+The reference profile recognizes both slash directions, folds ASCII letter
+case and reduces dot components in duplicate detection. A key already
+discovered is not loaded again. Inclusion cycles therefore do not recursively
+replicate declarations. Symbolic link identity is outside this rule.
+\req All declarations share one program namespace. An include does not
+introduce a module, execute code or establish initialization order.
+An unavailable source, an absolute include path or a malformed directive
+requires a diagnostic. A block shall not extend into another file.
+\ex The following files constitute one executable program.
+\begin{syntax}
+\begin{verbatim}
+-- P1
+-- app.halt
+include "lib/numbers.halt"
+main:
+  w twice(6,~),'\n'
+
+-- lib/numbers.halt
+twice n::int,result::int:
+  s result=n*2
+\end{verbatim}
+\end{syntax}
+\subsection{Source identity}
+\req Diagnostic and coverage locations refer to physical lines beginning at
+one in each source. Expansion of a source statement into several operations
+does not introduce additional physical lines.
+\subsection{File resolution and declaration collection}
+\req Maintain an ordered collection of discovered sources. The root is
+the initial member. Examine files in discovery order, and directives
+within a file in textual order. On discovering a new path key append
+the corresponding source. On rediscovering a key do not append or
+reprocess its declarations. A source shall not depend on execution of
+an included file as an initialization action.
+\req A path body shall contain at least one character. The reference
+profile rejects a leading slash or backslash and a colon in position
+one, counting from zero. A parent directory component may refer outside
+the containing directory. The inclusion path is resolved as a path,
+without converting a backslash followed by a letter into a character
+escape. Forward slashes are recommended for portable source paths.
+\req When constructing a comparison key, ignore empty intermediate
+components and components equal to a single period. A parent component
+cancels a preceding ordinary component where one exists. Preserve a
+leading parent component that cannot cancel an ordinary component.
+This is a lexical rule. The identity of filesystem aliases is not
+established by opening the underlying object.
+\ex Suppose \kw{src/app.halt} includes \kw{lib/a.halt} and
+\kw{common.halt}. If \kw{src/lib/a.halt} includes
+\kw{../common.halt}, both paths to the common file denote a single
+source in this translation. Two different source files defining the
+same routine still violate the program namespace constraint.
+\req Test translation first collects program sources. It then adds
+the test root and its newly discovered sources. A program declaration
+already present in the source collection retains its program status.
+A test declaration may refer to program declarations. The converse
+shall not introduce an executable dependency on a test routine.
+\req Locations of duplicate definitions, unknown identifiers and
+malformed directives shall be reported with their originating file
+when that information is available. A missing target is diagnosed at
+the directive that requests it.
+\clause{Lexical conventions}\label{lexical}
+\subsection{Lines and indentation}
+\req The reference representation is byte-oriented. A line feed terminates
+a physical line. A carriage return followed by a line feed represents a
+single boundary on input. The final line may end at end of file.
+\req Two leading spaces denote one level of indentation. A tab shall not
+substitute for indentation. Blank and comment-only lines do not change
+the current level. A dedent closes intervening blocks. A block introduced
+by a header shall contain at least one statement or field as appropriate.
+\req Space separates command fields. In the portable spelling an expression,
+argument list or type expression contains no intervening spaces outside
+literals, except where a production explicitly specifies separators.
+A top-level comma partitions a list. Commas in strings, parentheses or
+brackets do not partition its enclosing list.
+\subsection{Comments and punctuators}
+\req Outside a literal, \kw{--} introduces a comment extending to the end of
+the line, except when attached to an assignment target as the decrement
+operator. A documentation label begins with \verb+--|+ and may be associated
+with the adjacent declaration. Labels have no execution semantics.
+\ex \verb|s n-- -- consume one item| decrements \kw{n} once.
+\req Recognize multi-character punctuators before their prefixes in the
+applicable context. In particular \kw{..} denotes a range, \kw{::} introduces
+a declared type, and \kw{!=}, \kw{<=} and \kw{>=} are single comparison tokens.
+\subsection{Identifiers}
+\req Identifiers are case-sensitive. The initial byte shall be a letter,
+underscore or a permitted extended byte. Subsequent bytes may also be
+decimal digits. The reference profile accepts bytes above 127 without
+Unicode normalization. An identifier shall contain at most 59 bytes.
+\req The tokens \kw{true}, \kw{false}, \kw{null} and \kw{err} shall not
+be declared as names. Program-level names shall not duplicate a type,
+subroutine, reserved word or built-in command. Command recognition is
+contextual. A formal parameter may, for example, be named \kw{x}.
+\req The program-level reserved words are listed below. The names of
+the built-in commands in Clause~\ref{host} are also unavailable for
+new program-level declarations. The spelling \kw{at} acquires its
+index-binding meaning in an array traversal. A source directive is
+recognized separately from a statement.
+\begin{verbatim}
+map  s  sXor  w  i  e  foreach  foreachpair  HALT  a
+int  float  char  bool  together  split  x
+null  err  true  false
+\end{verbatim}
+\subsection{Literals}
+\req A decimal integer is a nonempty sequence of decimal digits.
+A floating literal consists of digits, a period and one or more digits.
+The sign is a unary operator. A range separator is not a decimal point.
+A literal outside the permitted representation requires a diagnostic.
+\req Single quotes delimit one character. Double quotes delimit a character
+sequence. The escapes \verb|\n|, \verb|\t|, \verb|\\|, \verb|\'| and
+\verb|\"| denote line feed, horizontal tab, backslash, apostrophe and
+quotation mark respectively. An incomplete escape or unclosed quote
+requires a diagnostic. No terminating zero is part of the text value.
+\subsection{Token boundaries and ambiguities}
+\req The reference spelling of each of the following separators has a
+context-dependent interpretation. The surrounding production determines
+which rule applies.
+\begin{center}\small
+\begin{tabular}{@{}lp{.76\linewidth}@{}}
+\toprule Spelling & Interpretation\\\midrule
+\verb|:| & Header terminator at the end of a declaration or traversal.
+Immediately after a command name it introduces a guard.\\
+\verb|::| & Separates a formal or field identifier from its type.\\
+\verb|#| & Declaration suffix for a new binding, otherwise a scalar
+view or text conversion after an expression.\\
+\verb|=| & First ungrouped assignment delimiter of a binding, or the
+delimiter between swap operands. Within an expression it tests equality.\\
+\verb|.| & Field selection after an object, decimal point within a
+numeral, or part of the two-character range delimiter.\\
+\verb+|+ & Separates switch alternatives at the switch level. In a
+logical expression it denotes disjunction.\\
+\verb|~| & Substitution marker in a mapping template or actual argument
+denoting a result position in a parenthesized call.\\
+\verb|,| & Separates list items at the enclosing delimiter depth. A
+comma in a literal contributes a character.\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req Following a set target, two consecutive minus signs form a
+decrement only when the first touches the target and the next character
+after the pair is a comma, space or end of line. An assignment delimiter
+in the same component precludes this interpretation. An unquoted
+comment delimiter takes precedence over two independent minus signs.
+\ex In \verb|s n--,k++| both targets change. In \verb|s n=3 -- note|
+only the assignment is executable. Use \verb|a-(-b)| for subtraction
+of a negated expression.
+\req A declaration body containing a field and an executable statement
+is invalid. A field declaration shall occupy a separate line. A
+subroutine header's first space-delimited field after its name is a
+parameter list if it contains the formal type separator. Otherwise
+that field denotes a bound. The two forms are distinguished before
+resolving names.
+\clause{Types, objects and values}
+\subsection{Classification}
+\req A type specifies a set of ordinary values, representation constraints
+and permitted operations. Scalar types are \kw{int}, \kw{float}, \kw{char}
+and \kw{bool}. Aggregate types are arrays and user-defined structures.
+Text is an array of \kw{char}. There is no implicit string terminator.
+\req A scalar occupies four bytes in the reference profile. Two exceptional
+values, \kw{null} and \kw{err}, denote an uninitialized value and an invalid
+result respectively. Each is distinct from every ordinary value, including
+zero, and from the other exceptional value.
+\begin{center}
+\begin{tabular}{@{}lp{.73\linewidth}@{}}
+\toprule Type & Ordinary value domain\\\midrule
+\kw{int}& Integers from $-2147483645$ through $2147483645$ inclusive.\\
+\kw{float}& Finite single-precision binary floating-point numbers.\\
+\kw{char}& Character codes as defined in Annex~\ref{encoding}.\\
+\kw{bool}& Logical false and true, canonically encoded as 0 and 1.\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req A newly created scalar without an initializer has value \kw{null}.
+An array initially has length zero. Structure members are initialized
+recursively. Creating a variable does not initialize all numeric fields to zero.
+\subsection{Scalar value model}
+\req Let $M=2^{31}-3$. Let $N$ denote \kw{null} and $E$ denote \kw{err}.
+For each scalar type $T$, distinguish its ordinary domain $D_T$ from
+its extended domain $D_T^*=D_T\cup\{N,E\}$. Neither $N$ nor $E$ is
+an ordinary number. In particular, a missing integer is not the integer
+zero and a missing Boolean is not the Boolean false.
+\req The notation $W_T(v)$ denotes the 32-bit representation of $v$
+in $T$. The function $S(w)$ interprets a word as a signed integer:
+\[
+ S(w)=\begin{cases}w&0\le w<2^{31},\\w-2^{32}&2^{31}\le w<2^{32}.\end{cases}
+\]
+The representation of an ordinary integer $n$ is $n\bmod 2^{32}$.
+The following assignments of word classes are normative for the
+reference profile. Hexadecimal numbers in this document designate
+bit patterns. They are not additional source literal syntax.
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule Word or interval & Signed interpretation & Integer status\\\midrule
+\kw{00000000}--\kw{7FFFFFFD} & $0$ through $M$ & ordinary\\
+\kw{7FFFFFFE} & $M+1$ & \kw{err}\\
+\kw{7FFFFFFF} & $M+2$ & \kw{null}\\
+\kw{80000000}--\kw{80000002} & $-2^{31}$ through $-2^{31}+2$ & excluded\\
+\kw{80000003}--\kw{FFFFFFFF} & $-M$ through $-1$ & ordinary\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req A mathematical integer result outside $[-M,M]$ shall yield $E$.
+Evaluation shall not wrap into another ordinary integer, into $N$, or
+back into range through a subsequent operation. For example,
+\verb|(2147483645+1)-1| yields $E$. A numeral outside the permitted
+source range is a separate translation constraint.
+\req A Boolean result produced by a logical or comparison operator
+has word 0 or 1. Transfer from another type can produce a noncanonical
+Boolean word. Testing its truth does not modify that word. For example,
+a Boolean object with word 2 compares equal to \kw{true} as a Boolean
+and yields 2 when reinterpreted as an integer.
+\req The code of an ordinary character originating in a file is the
+mapped byte of Annex~\ref{encoding}. Character arithmetic uses the
+internal integer code, not the external byte. Portable programs shall
+restrict values intended for character output to codes 0 through 255.
+An implementation shall document any additional encodable values.
+\subsection{Floating-point representation}
+\req The reference format is binary32. Let $s$, $e$ and $f$ be the
+unsigned values of bit 31, bits 30 through 23 and bits 22 through 0
+respectively, where bit 0 is least significant. Define
+\[
+ w=s\,2^{31}+e\,2^{23}+f,\qquad 0\le f<2^{23}.
+\]
+For an ordinary floating word its numerical value is
+\[
+ F(w)=
+ \begin{cases}
+ (-1)^s\,0 & e=0,\ f=0,\\
+ (-1)^s\,f\,2^{-149} & e=0,\ f\ne0,\\
+ (-1)^s\,(1+f\,2^{-23})\,2^{e-127} & 1\le e\le254.
+ \end{cases}
+\]
+The $e=255$ class contains no ordinary floating value. The special
+words for $N$ and $E$ retain their identities in floating storage.
+\req The ordinary set is discrete and symmetric about zero. The following
+decimal numbers are approximations. The expressions in the middle
+column, rather than their printed decimal approximations, define the
+limits.
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule Quantity & Exact value & Decimal approximation\\\midrule
+Largest positive finite & $(2-2^{-23})2^{127}$ & $3.4028234663852886\,10^{38}$\\
+Most negative finite & $-(2-2^{-23})2^{127}$ & $-3.4028234663852886\,10^{38}$\\
+Least positive normal & $2^{-126}$ & $1.1754943508222875\,10^{-38}$\\
+Greatest positive subnormal & $2^{-126}-2^{-149}$ & $1.1754942106924411\,10^{-38}$\\
+Least positive subnormal & $2^{-149}$ & $1.4012984643248171\,10^{-45}$\\
+Gap above 1 & $2^{-23}$ & $1.1920928955078125\,10^{-7}$\\
+Gap below 1 & $2^{-24}$ & $5.9604644775390625\,10^{-8}$\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req The precision is 24 binary digits for normal numbers. In the interval
+$[2^k,2^{k+1})$ for $-126\le k\le127$, adjacent finite values differ
+by $2^{k-23}$. In the subnormal region the spacing is $2^{-149}$.
+The two zero encodings compare equal and both fail a condition. Their
+representations have different signs.
+\subsection{Rounding, underflow and overflow}
+\req Write $\operatorname{RN}(x)$ for rounding to the nearest binary32
+value with ties resolved by the even least significant retained bit.
+For rounding at the upper boundary, consider the next power $2^{128}$
+as a candidate and replace a result of that magnitude by $E$.
+Correctly rounded basic floating addition, subtraction, multiplication,
+division and conversion from ordinary integers use this rule in the
+reference environment. A zero divisor is handled before rounding.
+\req A finite result smaller in magnitude than the least positive normal
+may be subnormal. Rounding a sufficiently small nonzero magnitude to
+zero is not an error. In particular, $2^{-150}$ rounds to zero and
+$3\cdot2^{-150}$ rounds to $2^{-148}$. A nonfinite arithmetic result
+yields $E$. Such a result shall not become a usable infinity.
+\req Ordinary integer values through $2^{24}$ in absolute value are
+exactly representable. Thereafter, exactness depends on divisibility
+by the spacing at the magnitude in question. Integer conversion is
+monotone but ceases to be one-to-one. The following cases are normative.
+\begin{center}
+\begin{tabular}{@{}rrl@{}}
+\toprule Integer & Converted floating value & Conversion back with \kw{toInt}\\\midrule
+$16\,777\,215$ & $16\,777\,215$ & $16\,777\,215$\\
+$16\,777\,216$ & $16\,777\,216$ & $16\,777\,216$\\
+$16\,777\,217$ & $16\,777\,216$ & $16\,777\,216$\\
+$16\,777\,219$ & $16\,777\,220$ & $16\,777\,220$\\
+$2\,147\,483\,520$ & $2\,147\,483\,520$ & $2\,147\,483\,520$\\
+$2\,147\,483\,645$ & $2\,147\,483\,648$ & \kw{err}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req The rounding mode of \kw{round} differs from representation rounding.
+For a finite $x$, its result is the floating representation of
+$\operatorname{sgn}(x)\lfloor |x|+1/2\rfloor$, with the sum in this
+formula evaluated mathematically. Thus \kw{round(2.5)} is 3.0 and
+\kw{round(-2.5)} is $-3.0$.
+\req Decimal output is a presentation of a value and need not identify
+its precise stored word. The numeral printed for the greatest finite
+float may have fewer significant digits than the exact value. Tests of
+representation shall use a word observation where defined, rather than
+comparison of shortened decimal renderings.
+\subsection{Array types}
+\req The type \verb|[T,N]| has element type $T$ and capacity $N$.
+An omitted capacity denotes an open extent where permitted, in particular
+for a formal parameter. A stored object shall have a determined size.
+A text literal may supply a declaration's extent. A multidimensional
+array is an array of arrays, each with its own active length.
+\req An array object is modeled as $(C,L,A)$, where $C$ is its capacity,
+$0\le L\le C$ and $A$ maps slot numbers $0,\ldots,C-1$ to elements.
+The read-only attributes \kw{.max} and \kw{.len} denote $C$ and $L$ respectively.
+Iteration and copying operate on the active prefix $[0,L)$.
+\req For an ordinary integer index $i$ and $C>0$ the selected slot is
+\[
+ j=i-C\lfloor i/C\rfloor .
+\]
+An ordinary read does not change $L$. A read of an unused slot yields
+its uninitialized value. A store at slot $j$ extends the length to
+$\max(L,j+1)$. Intervening unused slots have their default values.
+A scalar read with an exceptional index yields \kw{err}.
+\ex Given \verb|s a=(1,2,3)#[int,5]|, the expressions \kw{a[-1]},
+\kw{a[-3]} and \kw{a[5]} yield \kw{null}, 3 and 1 respectively.
+Writing \verb|s a[-1]=9| sets the length to 5. A subsequent store at
+\kw{a[a.len]} replaces slot 0. Appending therefore requires $L<C$.
+\subsection{Structures}
+\req A top-level declaration with a nonempty body consisting exclusively
+of field declarations defines a structure. Names within a field list shall
+be unique. Each field shall have a sized type after substitution. The
+transitive containment relation shall be acyclic.
+\req A type declaration may bind one type parameter after its name.
+In \verb|box[int]| the argument \kw{int} is substituted for each occurrence
+of the parameter in the field types of \kw{box}. Distinct named structure
+definitions retain distinct identities even when their field sequences agree.
+\begin{syntax}
+\begin{verbatim}
+box t:
+  value::t
+  valid::bool
+point:
+  x::float
+  y::float
+\end{verbatim}
+\end{syntax}
+\req A structure array shall specify \kw{together} or \kw{split}.
+The former orders storage by element, then field. The latter orders storage
+by field, then element. Corresponding field selections designate the same
+logical values under either layout. A split structure shall not contain
+an array field. Copy a split element to an ordinary structure object before
+passing it as a whole argument.
+\subsection{Compatibility and lifetime}
+\req A local declaration binds its name in its enclosing block. A second
+declaration in that block is prohibited. A newly entered block may introduce
+a distinct binding. The binding ceases on exit. Each activation has its own
+locals. A parameter designating an effective argument retains access to the
+caller's object for the duration of that activation.
+\req Array compatibility is determined recursively by element compatibility.
+Capacity and physical layout may differ for value copying. Transfer shall
+preserve element order, converting the layout as required and truncating
+to destination capacity. An explicitly supplied initializer list exceeding
+a known capacity is a constraint violation.
+\subsection{Storage instances and place identity}
+\req Associate each executed local declaration with a root
+$(a,b,d)$, where $a$ identifies the invocation, $b$ identifies this
+entry into the declaring block, and $d$ identifies the declaration.
+Distinct entries have distinct identities, including successive iterations
+of one loop. Reuse of physical storage shall be unobservable. Initialize
+the object according to its declared type on each entry that executes
+the declaration. An initializer is an operation on this instance.
+\req The identity of a subobject consists of its root and an ordered
+path of field names and effective indices. At each index step apply
+the index rule of the current array, using its own capacity. A nested
+array therefore has one index step per dimension. A split representation
+shall use the same paths as a together representation. An array's length
+belongs to the array object. Changing that length does not allocate
+a different root.
+\req Two designations of storage coincide if their roots and paths
+are equal. One contains the other if the roots agree and one path is
+a proper prefix of the other. Otherwise the designated storage is
+disjoint. Disjoint elements can still affect a later computation through
+the enclosing array's length. Comparison of source spellings or of the
+current values of two places cannot establish identity.
+\req Binding a formal to an actual place uses the actual's identity.
+Forwarding the formal to a further call preserves that identity.
+A loop binding to an element similarly refers to the selected element
+for that iteration. A computed value supplied as an input has no
+write-back destination. A value copied from a place survives loss of
+the original binding. Subsequent mutation of the copy cannot mutate
+the source through the copy.
+\req End a block instance on fall-through or transfer out of that
+block. End inner instances before outer instances. Returning ends all
+remaining local instances of the invocation, including those of active
+iterations. It ends parameter bindings without ending the lifetime of
+caller-owned objects. A temporary argument shall remain available
+through completion of the call. No expression can return a designation
+of a dead local to the caller.
+\subsection{Conflicting accesses}
+\req For a value transfer, determine the transferred value before
+overwriting its source through the destination. This snapshot applies
+to the individual transfer. It does not extend across successive
+comma-separated assignments or across statements in a callee.
+For a swap of coincident places, retain the original value. For
+disjoint places, take both old values before either replacement.
+Portable programs shall not exchange a containing object with a
+proper subobject. This restriction does not prohibit passing an
+object and a field of that object to one subroutine.
+\ex With capacity three, ordinary indices zero and three select the
+same slot. Passing those slots to a routine that increments the first
+and then adds the first to the second changes an initial 3 to 8.
+Copying the first slot to a separate local before the call changes
+the identities involved and can change the result.
+
+\subsection{Array extent and element selection}
+\req A written capacity shall be a decimal digit sequence with value in
+$[1,M]$. It shall not be a variable, a signed expression or a floating
+constant. A capacity of zero does not denote an open extent. Omitting
+the capacity is the syntax for an open extent. Physical representation
+limits may impose a stricter bound than $M$.
+\req In a declaration initialized by an array literal or a group of
+elements, an omitted extent shall be determined from the initializer
+where it supplies a size. Otherwise a local array requires a known
+extent. An open formal receives the capacity and active length of its
+actual object. In nested arrays the rule applies at each level.
+\req The following state transitions apply to a scalar array, with
+initial state $(C,L,A)$ and an ordinary index reduced to $j$. Extension
+of an outer array containing arrays creates default inner objects. It
+does not extend each inner array to the same length.
+\begin{center}\small
+\begin{tabular}{@{}p{.35\linewidth}p{.54\linewidth}@{}}
+\toprule Operation & Effect or result\\\midrule
+Read, $0\le j<L$ & Return $A[j]$ without changing the object.\\
+Read, $L\le j<C$ & Return $N$. No allocation of active elements.\\
+Store $v$, $j<L$ & Replace $A[j]$ by the transferred value. Preserve $L$.\\
+Store $v$, $j\ge L$ & Initialize slots $L,\ldots,j-1$ to defaults, store at $j$, then expose length $j+1$.\\
+Store $N$ or $E$ at a valid slot & Same extension rule. The stored sentinel occupies an active slot.\\
+Read or write with index $N$ or $E$ & Return $E$ on a scalar read. Ignore a write. Preserve $L$.\\
+Copy from length $K$ & Set $L'=\min(K,C)$, copy that prefix and make every remaining slot inactive.\\
+Reset to $N$ or $E$ & Set $L'=0$. Preserve $C$.\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req The assignment of a sentinel to an array object differs from
+assignment to a particular element. In \verb|s a[3]=null| the resulting
+active length is at least four if the capacity exceeds three. In
+\verb|s a=null| the active length becomes zero.
+\req Selecting a nested element applies the capacity rule separately
+at each level. A position beyond the active prefix does not imply a
+position beyond capacity. The last active index is $L-1$ only when
+$L>0$. A program intending to append shall test the available capacity
+before using the length as its index.
+\subsection{Structure assignment and aliasing}
+\req Let a structure type have fields $f_0,\ldots,f_{m-1}$. Initializing
+from a group of $k$ components, $k\le m$, initializes $f_i$ from
+component $i$ for $i<k$, and assigns the default of its type for $i\ge k$.
+Supplying fewer components does not retain the previous contents of
+omitted fields. Each supplied scalar passes through the transfer rule
+of its field, independently of other fields.
+\req Whole-object assignment snapshots the source value before replacement.
+Copy arrays recursively, limiting each destination prefix to its own
+capacity. Assigning $N$ or $E$ to a structure applies that sentinel to
+its scalar fields, descends into structure fields and resets array
+fields to empty arrays. Capacities and structure field names are
+properties of the destination type and remain unchanged.
+\req A place is evaluated relative to the currently visible binding.
+Two distinct expressions may designate the same place, including by
+index reduction. An assignment creates no persistent alias between
+source and destination. By contrast, a loop element and a writable
+parameter continue to designate their associated objects.
+\ex After the following sequence the length of \kw{b} is two.
+\kw{b[2]} yields \kw{null}. The final assignment changes only \kw{a}.
+\begin{verbatim}
+s a=(1,2)#[int,4],b=(5,6,7,8)#[int,4]
+s b=a
+s a[0]=9
+\end{verbatim}
+\req A statement updating several places is sequenced by assignment
+component. No simultaneous exchange is implied by a comma. Thus
+\verb|s a=b,b=a| leaves both objects with the initial value of \kw{b}
+for distinct compatible scalar places. Use \verb|sXor a=b| for exchange.
+\subsection{Text as a physical and a logical sequence}
+\req The physical sequence of a text object consists of all character
+slots in its active prefix. Define its visible sequence by deleting
+every $N$ and $E$ from the physical sequence, preserving order.
+Equality and ordinary text output use the visible sequence. Indexing,
+length, prefix matching and search use physical positions.
+\ex With the following declarations, the printed text is \kw{ac}.
+Its length is 3, it compares equal to \kw{"ac"}, and the index of
+\kw{"c"} is 2. Its physical prefix is not \kw{"ac"}.
+\begin{verbatim}
+s t="abc"#[char,6]
+s t[1]=null
+\end{verbatim}
+\req A character literal is a scalar. A one-character string literal
+is an array. In particular \verb|'5'#float| interprets a character
+word, whereas \verb|"5"#float| parses decimal text. The ordinary
+character with internal code zero is a digit and does not end a string.
+\clause{Conversions and expressions}
+\subsection{Conversion contexts}
+\req The type of an expression, the word used to store it and the number
+represented by that word are separate properties. A conversion is selected
+by the operation that consumes the expression. There is no global rule
+that widens every integer to a float or narrows every float to an integer.
+The following rules apply before storage in an enclosing destination.
+\begin{enumerate}
+\item Resolve a declaration suffix, if any, to determine the destination.
+Resolve the remaining expression independently of that destination.
+\item Classify exceptional operands, then apply the conversion required
+by each operator, beginning with its immediate operands. A destination
+type cannot retrospectively change the operators of a subexpression.
+\item Apply the transfer rule of the destination, including the special
+provision for a written integer expression. A numeric conversion command
+produces a value of its own specified result type before transfer.
+\end{enumerate}
+\req A \emph{written integer expression} is a decimal integer literal,
+such an expression in parentheses, its unary negation, or a binary
+integer arithmetic expression whose operands are both written integer
+expressions. The classification ends at an explicit scalar cast, a name,
+a field or element access, a character or Boolean literal, a call, or
+another expression yielding a value at execution time. It is a property
+of the expression, independent of whether its value can be predicted.
+\req The preceding classification applies only to ordinary integer
+results. An expression producing $E$ does not turn into an ordinary
+number when consumed by a floating destination. The integer operations
+inside a written expression shall take place in the integer domain.
+\begin{center}\small
+\begin{tabular}{@{}p{.39\linewidth}p{.54\linewidth}@{}}
+\toprule Context & Required interpretation\\\midrule
+Same-type storage & Copy the value, retaining exceptional identity.\\
+Integer expression written into a float & Convert numerically if it is a written integer expression. Otherwise transfer the word.\\
+Float stored in an integer & Transfer the word, subject to the excluded integer words below.\\
+Scalar place bound to a scalar formal & View the same word through the formal type. No numerical rescaling occurs.\\
+Mixed arithmetic or numeric comparison & Convert the integer operand numerically before operating.\\
+Text followed by \verb|#int| or \verb|#float| & Parse the text using the corresponding input grammar.\\
+\kw{toInt} or \kw{toFloat} & Perform the specified numeric conversion on the input as seen through its formal type.\\
+\bottomrule
+\end{tabular}
+\end{center}
+\newpage
+\subsection{Representation transfer}
+\req Let $R_{S,T}$ be the transfer from scalar source $S$ to scalar
+destination $T$. Preserve $N$ and $E$. For an ordinary source, the result
+has word $W_S(v)$ interpreted in $T$, with the following provisions.
+\begin{enumerate}
+\item A written integer expression consumed as a float is converted by
+$\operatorname{RN}$ before storage. The rule applies to an initializer,
+an ordinary assignment, a scalar component initializer, a computed
+argument materialized as a float and the postfix float cast.
+\item When a float is transferred to a nonfloating scalar, the reference
+profile maps the three signed words below $-M$ to zero. These words
+encode negative zero and the first two negative subnormal magnitudes.
+In particular \verb|(-0.0)#int| yields 0.
+\item A transfer to \kw{bool} need not canonicalize the word. A subsequent
+condition tests the Boolean interpretation. A transfer to \kw{char}
+does not format the value as decimal text.
+\end{enumerate}
+\req A scalar cast is a postfix operator. A type suffix introducing
+a new variable specifies storage. It is not an extra operator on each
+operand of the initializer. A cast to \kw{int} removes written-integer
+classification even if it preserves the numerical integer value.
+\ex Consider the following independent observations after the declaration
+\verb|s n=5#int,f=5.0#float|. All word observations are decimal integers.
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule Expression & Value & Reason\\\midrule
+\verb|5#float| & $5.0$ & Written integer\\
+\verb|(2+3)#float| & $5.0$ & Written integer expression\\
+\verb|(5/2)#float| & $2.0$ & Integer division precedes transfer\\
+\verb|n#float| & $5\cdot2^{-149}$ & Stored word 5\\
+\verb|(5#int)#float| & $5\cdot2^{-149}$ & Explicit cast boundary\\
+\verb|(n+0)#float| & $5\cdot2^{-149}$ & Name in the expression\\
+\verb|n+0.0| & $5.0$ & Numeric promotion\\
+\verb|n/2.0| & $2.5$ & Floating division\\
+\verb|n/2+0.0| & $2.0$ & Integer quotient promoted\\
+\verb|f#int| & $1084227584$ & Word \kw{40A00000}\\
+\verb|toInt(f,~)| & 5 & Numeric truncation\\
+\verb|toFloat(n,~)| & $5.0$ & Numeric conversion\\
+\verb|"5"#float| & $5.0$ & Decimal parsing\\
+\verb|'5'#float| & $5\cdot2^{-149}$ & Character code 5\\
+\bottomrule
+\end{tabular}
+\end{center}
+\subsection{Numeric conversion functions}
+\req The conversion $C_{IF}$ from integer to floating point and the
+conversion $C_{FI}$ in the reverse direction are defined by
+\[
+ C_{IF}(n)=
+ \begin{cases}n&n\in\{N,E\},\\
+ \operatorname{RN}(n)&\text{otherwise},\end{cases}
+ \qquad
+ C_{FI}(x)=
+ \begin{cases}
+ x&x\in\{N,E\},\\
+ q&x\text{ finite and }-M\le q\le M,\\
+ E&\text{otherwise},
+ \end{cases}
+\]
+where $q=\operatorname{sgn}(x)\lfloor |x|\rfloor$ for finite $x$.
+These operations are requested by \kw{toFloat} and \kw{toInt}
+respectively. They may be used as commands or with a result slot.
+\req The command \kw{toFloat} has an integer input formal and a float
+output formal. The command \kw{toInt} has a float input formal and an
+integer output formal. Passing a place of a different scalar type does
+not select an overload. For example, passing a float variable to the
+integer input of \kw{toFloat} first exposes the integer interpretation
+of its word. Portable callers should supply the declared input type.
+\req The largest positive float convertible to an ordinary integer is
+$2147483520.0$ and the most negative is $-2147483520.0$. Both
+$2147483648.0$ and $-2147483648.0$ yield $E$. Truncation discards
+the fractional part regardless of sign. It does not implement
+\kw{floor} for a negative nonintegral operand.
+\ex The assignments below compute different results from one source.
+\begin{verbatim}
+s f=-2.75#float
+s n=toInt(f,~)#int
+s down=floor(f),up=ceil(f),nearest=round(f)#float
+\end{verbatim}
+Here \kw{n} is the integer $-2$, while \kw{down}, \kw{up} and
+\kw{nearest} are the floats $-3.0$, $-2.0$ and $-3.0$.
+\subsection{Conversion from text}
+\req A cast from an array of characters to a numeric scalar parses the
+active range. Discard leading and trailing occurrences of the ordinary
+space character. A tab is not a space for this purpose. Apply the
+following grammar to the entire remaining sequence.
+\begin{syntax}
+\begin{verbatim}
+sign         = "+" | "-"
+digits       = digit { digit }
+integer-text = [ sign ] digits
+float-text   = [ sign ] ( digits [ "." [ digits ] ] | "." digits )
+\end{verbatim}
+\end{syntax}
+\req A sign by itself, an empty sequence, a decimal point without digits,
+embedded spaces, exponent notation, separators and trailing unconsumed
+characters yield $E$. A syntactically invalid numeric string is a data
+error even when the string is a literal. It is distinct from a malformed
+numeric token in the source program.
+\req For integer input take the base-ten value of the digits, apply the
+sign and check the inclusive range $[-M,M]$. Leading zeros have no
+effect on the radix. For float input the trimmed sequence shall fit in
+63 characters. The reference profile parses the decimal value in the
+host double-precision format and rounds to binary32. A nonfinite result
+yields $E$. Character arrays containing noncharacter scalar words are
+outside the portable input grammar.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule Input & \verb|#int| & \verb|#float|\\\midrule
+\verb|" +005 "| & 5 & 5.0\\
+\verb|"-2.75"| & \kw{err} & $-2.75$\\
+\verb|".5"| & \kw{err} & 0.5\\
+\verb|"1."| & \kw{err} & 1.0\\
+\verb|"2147483646"| & \kw{err} & $2147483648.0$\\
+\verb|"1e2"| & \kw{err} & \kw{err}\\
+\verb|"0x10"| & \kw{err} & \kw{err}\\
+\verb|""| & \kw{err} & \kw{err}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\subsection{Nonfinite words introduced by reinterpretation}
+\req Arithmetic does not generate an ordinary infinity or NaN. A raw
+transfer from another scalar can nevertheless introduce an exponent
+field of 255 with a word distinct from both designated exceptional words.
+Such a word is a noncanonical floating representation. It is not a third
+portable exceptional value.
+\req In the reference profile a raw view can preserve such a word across
+a copy. Numeric output can display \kw{err} for it even when a test
+against the designated \kw{err} word fails. A program shall not infer
+the identity of an exceptional word by inspecting formatted text.
+Portable code shall use numeric conversion when the target is a
+numerical result.
+\ex An integer object containing 1065353216 has word \kw{3F800000}.
+Its float view is 1.0. The word of 2139095040 is \kw{7F800000}.
+Its float view is nonfinite. The two cases differ from applying
+\kw{toFloat} to the respective integers.
+\subsection{Precedence and association}
+\req The following table is ordered from highest to lowest binding
+strength. Parentheses override grouping. Comparison operators do not chain.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule Class & Spelling & Association\\\midrule
+Postfix & \verb|[ ]| \quad \verb|.|\quad \verb|#| & left\\
+Power and prefix negation & \verb|^| \quad unary \kw{-} & see below\\
+Multiplicative & \verb|* / %| & left\\
+Additive & \verb|+ -| & left\\
+Comparison & \verb|= != < <= > >=| & single\\
+Conjunction & \verb|&| & left\\
+Disjunction, exclusive or, nor & \verb+| @x@ @n@+ & left\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req A power consists of a postfix expression optionally followed by
+a caret and a power, or a minus followed by a power. Thus
+\verb|-2^2| is $-4$ and \verb|2^3^2| is $512$.
+\subsection{Usual arithmetic conversions}
+\req The following algorithm determines the domain of an arithmetic
+operation on ordinary scalars. It applies independently to each binary
+node in the expression tree.
+\begin{enumerate}
+\item Evaluate each operand in its own domain. A character contributes
+its numeric character code. A Boolean contributes its stored integer
+word. A numeric function may impose a narrower input constraint.
+\item If either operand has floating type, convert each nonfloating
+operand by $C_{IF}$. Perform the operation in the floating domain.
+Otherwise perform the operation in the integer domain.
+\item Check the result in the selected domain. Apply any subsequent
+operator to that result, not to an unbounded mathematical replacement
+of the original subexpression.
+\end{enumerate}
+\req Unary negation preserves floating type for a floating operand and
+otherwise produces an integer. The integer domain is symmetric, so every
+ordinary integer can be negated. A unary sign on an exceptional value
+produces $E$. A cast and negation are distinct operations.
+\begin{center}\small
+\begin{tabular}{@{}lllll@{}}
+\toprule Left operand & \kw{int} right & \kw{float} right &
+\kw{char} right & \kw{bool} right\\\midrule
+\kw{int} & integer & floating & integer & integer\\
+\kw{float} & floating & floating & floating & floating\\
+\kw{char} & integer & floating & integer & integer\\
+\kw{bool} & integer & floating & integer & integer\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req For each integer operation, first define the mathematical result,
+then test membership in $[-M,M]$. Multiplication does not retain the low
+word of an overflowing product. The result of a floating operation is
+subject to the finite-result rule even if its destination is an integer.
+\ex For an integer variable \kw{n} with value 5, \verb|n/2*1.0| gives
+$2.0$ while \verb|n*1.0/2| gives $2.5$. For a variable containing $M$,
+\verb|(n+1)+0.0| yields $E$ whereas \verb|n+1.0| operates in the floating
+domain. Promoting a later operand does not recover an earlier overflow.
+\subsection{Quotient, remainder and power}
+\req For nonzero integer $b$ the quotient is
+$\operatorname{sgn}(a/b)\lfloor |a/b|\rfloor$. The remainder uses
+the floor quotient instead. Thus $a=(a/b)b+(a\bmod b)$ is not generally
+an identity when the division symbol denotes Haltron integer division.
+\begin{center}
+\begin{tabular}{@{}rrrr@{}}
+\toprule $a$ & $b$ & \verb|a/b| & \verb|a%b|\\\midrule
+7&3&2&1\\
+$-7$&3&$-2$&2\\
+7&$-3$&$-2$&$-2$\\
+$-7$&$-3$&2&$-1$\\
+$-6$&3&$-2$&0\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req For floating operands with nonzero divisor, the reference remainder
+uses the host double-precision remainder with quotient truncated toward
+zero, here denoted by $r$. Its evaluation is
+$\operatorname{RN}(r(r(a,b)+b,b))$. This specifies the sign adjustment
+and the two remainder operations. Finite precision can affect very
+different operand magnitudes. Either sign of floating zero as divisor
+yields $E$ for both quotient and remainder.
+\req For ordinary integer base $a$ and exponent $b$, exponentiation
+selects the first applicable row. The overflow rule applies to the
+mathematical power in the last row.
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule Condition & Result\\\midrule
+$b=0$, including $a=0$ & 1\\
+$a=0,\ b<0$ & $E$\\
+$a=1$ & 1\\
+$a=-1$ & 1 for even $b$, otherwise $-1$\\
+$|a|>1,\ b<0$ & 0\\
+$b>0$ & $a^b$ if representable, otherwise $E$\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req Floating exponentiation uses the real branch of the host power
+function. A negative base with a nonintegral exponent yields $E$.
+Zero raised to a negative exponent yields $E$. Zero raised to zero
+yields 1.0. A negative exponent does not force floating evaluation
+when both operands have integer type.
+\ex \verb|2^(-3)| gives 0. The expressions \verb|2.0^(-3)| and
+\verb|2^(-3.0)| give 0.125. The expression \verb|(-2.0)^0.5|
+yields $E$. The different expression \verb|-2.0^0.5| denotes the
+negation of a square root of a positive operand.
+\subsection{Sequencing of result-producing calls}\label{sequence}
+\req The following rules specify the observable order of calls that
+supply a result by means of \verb|~|. They do not require a translator
+to generate intermediate source or allocate any particular storage.
+Operator precedence determines grouping. It does not, by itself,
+determine when a place is read relative to a result-producing call.
+\hd{Evaluation regions}
+\req A region is an expression or argument sequence whose embedded
+result-producing calls are completed before its remaining value is
+consumed. The boundaries are as follows.
+\begin{enumerate}
+\item Each assignment component of \kw{s} and each output item of
+\kw{w} is a separate region. Finish the store or output of one item
+before starting the next. For a single assignment, embedded calls in
+the target precede embedded calls in the source. A plain target index
+is not captured merely by its textual occurrence.
+\item The actual argument list of an ordinary invocation forms one
+region. A result-producing invocation nested in that list forms a
+child region. Its arguments are processed before the child invocation.
+\item Grouping parentheses, an array subscript and a numeric function
+do not by themselves force a read of a preceding ordinary operand.
+A guard is evaluated before the statement it controls.
+\item The right operand of a short-circuit operator is conditional.
+Complete the left operand, including its truth test, before admitting
+the right operand. No result-producing call in an unadmitted operand
+is executed.
+\end{enumerate}
+\hd{Value and effect}
+\req Within an admitted region, visit result-producing applications
+in textual order, completing children before parents. For each such
+application execute the call, retain its result in a fresh binding,
+and replace that occurrence by the retained value. After these effects,
+evaluate the residual expression, including its ordinary place reads.
+A later call cannot retroactively alter an earlier retained scalar.
+\req A dependency on the state before the first call requires an earlier
+completed region. A binding in an earlier assignment component suffices.
+Parenthesizing a name does not establish such a boundary.
+\hd{Distinguishing observations}
+\ex In the following program each assignment to \kw{n} resets the
+initial state of one observation. The output of \kw{show} distinguishes
+argument binding from output-item sequencing.
+\begin{verbatim}
+-- P2
+step n::int,out::int:
+  s n++,out=n
+show x::int,y::int:
+  w x,',',y,'\n'
+main:
+  s n=1#int
+  w n+step(n,~),' ',n,'\n'
+  s n=1
+  w n,',',step(n,~),'\n'
+  s n=1
+  show n+0,step(n,~)
+  s n=1
+  w min(n,step(n,~)),' ',n,'\n'
+  s n=1
+  w step(n,~)*10+step(n,~),' ',n,'\n'
+  s n=1
+  s a=(0,0,0,0)#[int,4]
+  s a[n]=step(n,~)
+  w a[1],',',a[2],'\n'
+\end{verbatim}
+\begin{center}\small
+\begin{tabular}{@{}clp{.68\linewidth}@{}}
+\toprule Line & Output & Decisive event\\\midrule
+1 & \kw{4 2} & The call writes 2 before the ordinary read of \kw{n}.\\
+2 & \kw{1,2} & The first output item completes before the third begins.\\
+3 & \kw{2,2} & The embedded call precedes evaluation of \kw{n+0}.\\
+4 & \kw{2 2} & The minimum is taken after the call updates \kw{n}.\\
+5 & \kw{23 3} & The retained call results are 2 and 3 in that order.\\
+6 & \kw{0,2} & The store selects index 2 after evaluation of the call.\\
+\bottomrule
+\end{tabular}
+\end{center}
+\note To obtain 3 in the first observation, save the original value with
+\verb|s prior=n#int| and evaluate \verb|prior+step(n,~)|. This spelling
+expresses a dependency on the earlier value independently of the
+subroutine's modifications.
+\subsection{Order of classification and propagation}
+\req The result of an expression is either an ordinary value of its
+result type or a designated exceptional value. Evaluation of $E$ does
+not by itself unwind the current activation, skip later statements,
+abort translation, select an alternative, or issue a diagnostic. A
+command with an explicit success argument has its own failure contract.
+\req Apply the following rules locally to each evaluated operator.
+\begin{enumerate}
+\item Establish that the source satisfies the operator's constraints.
+An invalid operand type, malformed literal token or invalid number of
+arguments is not repaired by replacing the expression with $E$.
+\item Determine which operands are required by control flow. No operand
+value or effect is produced by a skipped evaluation.
+\item For required operands, distinguish $N$, $E$ and ordinary values
+before performing the numeric operation. Apply the operator-specific
+exceptional rule. Only ordinary operands proceed to domain and range checks.
+\item A failing domain check or unrepresentable arithmetic result yields
+$E$ in the result domain. The enclosing expression consumes that result
+according to its own operator class.
+\end{enumerate}
+\begin{center}\small
+\begin{tabular}{@{}p{.42\linewidth}p{.22\linewidth}p{.22\linewidth}@{}}
+\toprule Operation & Input $N$ & Input $E$\\\midrule
+Scalar assignment or scalar view & $N$ & $E$\\
+\kw{toFloat}, \kw{toInt} & $N$ & $E$\\
+Unary arithmetic negation & $E$ & $E$\\
+Binary arithmetic, either argument & $E$ & $E$\\
+Numeric function, any argument & $E$ & $E$\\
+Ordered comparison, either argument & false & false\\
+Condition or logical operand & fails & fails\\
+Equality to \kw{null} & true & false\\
+Equality to \kw{err} & false & true\\
+Index of a scalar element, read & $E$ & $E$\\
+Index of an element, write & no store & no store\\
+Endpoint of a numeric traversal & zero iterations & zero iterations\\
+Scalar field of aggregate reset & $N$ & $E$\\
+Array reset & length zero & length zero\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req An invalid index and a valid index designating an unused element
+shall be distinguished. The former yields $E$ on scalar access and the
+latter yields $N$. Ignoring a store does not constitute a general rule
+for suppressing evaluation of its source expression.
+\newpage
+\subsection{Truth, equality and ordering}
+\req Let $\tau(v)$ be 1 if $v$ is an ordinary nonzero scalar, and 0
+otherwise. For this purpose a floating value of either signed zero is
+zero. Character code zero is the character \verb|'0'|. A condition shall
+have scalar type. A result of $\tau$ does not replace the stored value
+of its operand.
+\req For two exceptional operands, equality holds exactly when their
+identities coincide. When exactly one operand is exceptional, equality
+is false. The inequality operator always complements equality. For
+ordered comparisons an exceptional operand makes the comparison false,
+including non-strict comparisons with itself.
+\begin{center}
+\begin{tabular}{@{}lccccc@{}}
+\toprule $v$ & $\tau(v)$ & $v=N$ & $v=E$ & $v=0$ & $v\le v$\\\midrule
+$N$ & 0 & true & false & false & false\\
+$E$ & 0 & false & true & false & false\\
+Ordinary integer 0 & 0 & false & false & true & true\\
+Ordinary integer 1 & 1 & false & false & false & true\\
+Ordinary integer $-1$ & 1 & false & false & false & true\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req When both operands have Boolean type, compare ordinary truth values.
+Ordering of two Booleans is a constraint violation. For distinct ordinary
+nonfloating scalar types compare their signed integer representations.
+If either ordinary operand is floating, convert the other numerically to
+binary32. Equality in that domain is numeric equality without a tolerance.
+An ordered comparison shall use that same converted domain.
+\ex A Boolean with stored word 2 equals \kw{true}. When compared to an
+integer it equals 2 and differs from 1. The mixed numeric comparison
+\verb|16777217=16777216.0| succeeds because both converted operands are
+$16777216.0$. This does not imply integer equality of 16777217 and 16777216.
+\req Two texts admit only equality and inequality. Comparing text with
+a single character requires a diagnostic. Array and structure equality
+are not general element-wise operations.
+\subsection{Logical operator results and effects}
+\req The entries below are canonical Boolean results expressed as 0 or 1.
+A dash in the evaluation columns means the right operand is not evaluated.
+The inputs are truth projections, so the rows also cover both exceptional
+values without introducing a third logical state.
+\begin{center}
+\begin{tabular}{@{}cccccccc@{}}
+\toprule
+$\tau(a)$ & $\tau(b)$ & \verb|a&b| & \verb+a|b+ & \verb|a@x@b| &
+\verb|a@n@b| & $b$ for AND & $b$ for OR\\\midrule
+0&0&0&0&0&1&---&yes\\
+0&1&0&1&1&0&---&yes\\
+1&0&0&1&1&0&yes&---\\
+1&1&1&1&0&0&yes&---\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req For exclusive or and nor, both operand truth values are required.
+Neither operator is a bitwise integer operation. A bare Boolean object
+may retain an exceptional word when copied. A logical expression using
+that object produces a Boolean result according to the table.
+\req The condition of a guarded statement is evaluated before any
+guarded call, output operation or assignment effect. An unsuccessful
+condition skips the guarded operation. In an assertion an unsuccessful
+condition records a failure. In an \kw{i} chain it transfers control
+to the next alternative. It is not a language-level exception.
+\ex The program below writes \kw{0}. Neither right operand is evaluated.
+\begin{verbatim}
+-- P3
+visit count::int,answer::bool:
+  s count++
+  s answer=true
+main:
+  s count=0#int
+  i false&visit(count,~) w "unreachable"
+  i true|visit(count,~) w count
+\end{verbatim}
+\subsection{Failure boundaries}
+\req A failed operation shall not be interpreted uniformly as a failed
+command. The following distinctions apply.
+\begin{description}
+\item[Translation.] A reference to an undeclared object, a missing field
+or an incorrect number of arguments violates a constraint even if it is
+in a branch that an execution would skip.
+\item[Evaluation.] An invalid numeric input, division by zero or invalid
+index read is represented in the data domain. Subsequent assignments
+and calls still execute.
+\item[Host service.] A failed service may supply false, an empty result,
+a status code or $E$ as specified by the individual interface. A false
+membership result is distinct from a failed membership query.
+\item[Admission.] An exhausted call budget skips the body. No universal
+error value is written to the arguments. A procedure that needs to
+report whether an operation took place shall provide an explicit result.
+\end{description}
+\ex The assignment \verb|s n=1/0#int| makes \kw{n} exceptional.
+The subsequent assignment \verb|s:n=err n=0| restores an ordinary value.
+The condition \verb|n<0| alone would not have detected the error.
+\req Identity transformations valid over real numbers need not preserve
+the semantics of this language. With $x=N$ or $x=E$, $x\cdot0$ is $E$
+rather than zero. With the same inputs the expressions $x-x$ and
+$x^0$ also yield $E$. The equivalence $x\le y\iff\neg(x>y)$ fails when
+an operand is exceptional. A conforming interpretation shall preserve
+these distinctions.
+\subsection{Numeric functions}
+\req A numeric function is a primary expression. Apply the sequencing
+rules of \ref{sequence} to embedded result slots first. Then evaluate
+each residual numeric argument once in source order. Arguments shall be numeric or exceptional values.
+An unsupported name, wrong number of arguments or incompatible argument
+type requires a diagnostic. A domain error yields \kw{err}.
+\req The first four functions below preserve integer results for all-integer
+arguments. Otherwise they produce \kw{float}. The remaining functions
+produce \kw{float}, including those with integral mathematical results.
+Angles are measured in radians.
+\begin{center}
+\begin{tabular}{@{}lp{.66\linewidth}@{}}
+\toprule Expression & Result\\\midrule
+\kw{min(a,b)}, \kw{max(a,b)} & Lesser or greater operand respectively.\\
+\kw{abs(x)} & $|x|$ if representable.\\
+\kw{clamp(x,l,h)} & $\min(\max(x,l),h)$ for $l\le h$, otherwise \kw{err}.\\
+\kw{floor(x)}, \kw{ceil(x)} & $\lfloor x\rfloor$ and $\lceil x\rceil$.\\
+\kw{round(x)} & Nearest integer, halfway cases away from zero.\\
+\kw{sin(x)}, \kw{cos(x)}, \kw{tan(x)} & Sine, cosine and tangent.\\
+\kw{arcsin(x)} & Inverse sine in $[-\pi/2,\pi/2]$ for $|x|\le1$.\\
+\kw{arccos(x)} & Inverse cosine in $[0,\pi]$ for $|x|\le1$.\\
+\kw{arctan(x)} & Inverse tangent in $(-\pi/2,\pi/2)$.\\
+\kw{atan2(y,x)} & Quadrant-aware angle of $(x,y)$ in $[-\pi,\pi]$. The host math library determines signed-zero cases.\\
+\kw{log(x)} & Natural logarithm for $x>0$.\\
+\bottomrule
+\end{tabular}
+\end{center}
+\subsection{Numeric function domains and exceptional cases}
+\req The numeric primary forms accept integer and floating operands,
+including their exceptional values. An ordinary \kw{char} or \kw{bool}
+operand requires an explicit numeric view. The participation of such
+operands in binary arithmetic does not relax this restriction on
+function arguments. An aggregate argument requires a diagnostic.
+\req All supplied arguments are evaluated. An exceptional argument
+yields $E$ even if it could not change the selected minimum, maximum
+or clamped value. In particular \verb|min(0,err)| and
+\verb|clamp(null,0,1)| both yield $E$.
+\req For selection functions determine one common numeric domain for all
+operands before comparison. The lower and upper limits in \kw{clamp}
+are inclusive. Equal bounds return that bound for every ordinary input.
+Reversed bounds are invalid. No permutation of the limits occurs.
+\req For an ordinary input, \kw{abs} produces a nonnegative magnitude.
+For a floating signed zero its value is positive zero. The integer
+magnitude of $-M$ is $M$. An integer-only minimum or maximum shall not
+lose precision through intermediate conversion to floating point.
+\req For the remaining functions convert integer arguments to floating
+point before evaluating the function. The reference profile uses the
+Windows universal C runtime's real functions with double-precision
+arguments derived from binary32 operands, followed by conversion to
+binary32. The last bit of a transcendental result is implementation-defined.
+Exact real identities do not establish equality between independently
+rounded expressions.
+\begin{center}\small
+\begin{tabular}{@{}p{.27\linewidth}p{.62\linewidth}@{}}
+\toprule Function & Boundary behavior\\\midrule
+\kw{floor}, \kw{ceil} & An integral float is unchanged numerically. For $-1.25$ the results are $-2.0$ and $-1.0$.\\
+\kw{round} & Both $0.5$ and $-0.5$ round away from zero.\\
+\kw{log} & Either zero and every negative operand yield $E$. The logarithm of 1 is zero.\\
+\kw{arcsin}, \kw{arccos} & Both endpoints $-1$ and $1$ are accepted. No implicit clamping of an argument outside this interval occurs.\\
+\kw{tan} & Evaluated at the represented angle. An approximation to $\pi/2$ can yield a large finite result.\\
+\kw{atan2} & Argument order is $y,x$. For positive zeros on both axes the reference result is positive zero.\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req For $x>0$, \kw{atan2(y,x)} has the principal angle of $y/x$.
+For $x<0$ and nonzero $y$, add $\pi$ for $y>0$ or subtract $\pi$
+for $y<0$ from that principal angle. For $x=0$ and nonzero $y$, the
+result has magnitude $\pi/2$ and the sign of $y$. These equations
+specify the quadrant without requiring formation of a quotient that
+could overflow.
+\subsection{Selection expressions}
+\req A switch begins with \kw{x}, a selector and one or more alternatives.
+Each keyed alternative consists of a key, comma and result. A final
+unkeyed alternative provides the default. Alternatives are separated by
+\verb+|+. Select the first matching alternative. No match without a default
+yields \kw{null}.
+\req The switch extends to the end of its enclosing expression field.
+Parenthesize it before subsequent arguments or operations. Switches may
+nest. A loop header shall not contain a switch.
+\ex \verb+w (x n 1,"one"|2,"two"|"many"),'\n'+
+\subsection{Selection with observable effects}
+\req Distinguish the selected result from effects incurred while
+establishing a binding or testing a key. In the portable form, a selector,
+a key and a declaration fallback shall have no observable side effects.
+Use a preceding assignment to establish a selector exactly once. These
+restrictions ensure that the first matching key determines the value
+without relying on repetition of an effect.
+\hd{Reference profile}
+\req In the reference profile, for a switch supplying an assignment
+component, compare the selector with each successive key until one
+comparison succeeds. Each attempted comparison evaluates a fresh
+occurrence of the selector. Evaluate the matching result in the
+surrounding assignment. Stop testing keys after the first match.
+\req If the component introduces a new typed binding, initialize that
+binding with the fallback expression before the first comparison,
+or with \kw{null} if the fallback is omitted. A match then replaces
+the initial value. A nonmatching declaration retains its initial
+value. For a previously declared destination, evaluate the fallback
+only after all comparisons fail. For \kw{concat} with no matching
+case and no fallback, append nothing.
+\ex The following program distinguishes three interpretations which
+would produce identical values for pure expressions but different
+results for a modifying procedure.
+\begin{verbatim}
+-- P4
+step n::int,out::int:
+  s n++,out=n
+main:
+  s n=1#int,val#int
+  s val=x 1 1,step(n,~)|2,step(n,~)|step(n,~)
+  w val,',',n,'\n'
+  s n=1
+  s val=x step(n,~) 0,11|3,22|33
+  w val,',',n,'\n'
+  s n=1
+  s fresh=x 1 1,step(n,~)|2,step(n,~)|step(n,~)#int
+  w fresh,',',n,'\n'
+\end{verbatim}
+The three lines are \kw{2,2}, \kw{22,3} and \kw{3,3}. In the second
+assignment the comparisons use 2 and then 3. In the declaration of
+\kw{fresh} the fallback increments \kw{n} before the selected result
+increments it again.
+\clause{Declarations, assignment and statements}
+\subsection{Sequential execution}
+\req A block executes its statements in source order unless control is
+transferred. A command with a colon immediately followed by a condition
+executes only when that condition succeeds. The condition is evaluated
+once before the guarded effects. In a conditional declaration the binding
+exists even if initialization is skipped.
+\subsection{The assignment command}
+\req The command \kw{s} accepts comma-separated specifications. Each
+declaration requires a type. A trailing type applies to the pending group
+of names since the preceding declaration suffix. Binding and initialization
+proceed from left to right. A later initializer may reference an earlier
+binding in the same command.
+\req An unbound name with a type suffix introduces an object. On assignment
+to a visible binding, a suffix on the right operand may instead specify a
+cast. To shadow an outer binding unambiguously, declare the inner name
+without an initializer and assign in a subsequent statement.
+\req Assignment evaluates the source value and stores a copy in the
+destination. Mutating the copy subsequently shall not change the source.
+Parenthesized aggregate initializers associate components in increasing
+element or declaration order. Omitted structure fields receive default
+values. An initializer shall not supply more fields than declared.
+\begin{syntax}
+\begin{verbatim}
+s x=3,y=x+2#int,ready=true#bool
+s p=(1.0,2.0)#point
+s q=p#point
+s q.x+=4.0
+\end{verbatim}
+\end{syntax}
+\req The updates \verb|++| and \verb|--| add or subtract one.
+For $o\in\{+,-,\times,/\}$, the compound form \kw{P}$o$\kw{=E}
+has the assignment semantics of applying $o$ to the current value of
+\kw{P} and the entire expression \kw{E}. Multiplication uses \verb|*|.
+An update is a statement component, not an expression. Store a
+result-producing index calculation in a variable before a compound update.
+\req The command \verb|sXor p=q| interchanges two compatible places.
+For disjoint places each receives the other's original value. Portable
+programs shall avoid partially overlapping aggregate operands.
+\subsection{Conditional control and return}
+\req The command \kw{i} introduces a condition followed by a statement.
+Additional indented statements belong to the branch. An adjacent \kw{e}
+at the same level introduces its alternative. An \kw{e i} chain evaluates
+conditions in order until one succeeds. Exactly the selected branch
+executes, if any.
+\req \kw{HALT} returns from the current activation. The conditional form
+\verb|HALT:done| returns only if \kw{done} succeeds. A return inside a
+loop exits the containing subroutine.
+\newpage\subsection{Mapping}
+\req A \kw{map} contains a command template and a parenthesized list or
+an array designator. The final top-level separator delimits the collection.
+The template shall contain an unquoted tilde. Replace each such placeholder
+by the current item. Quoted tildes are literal characters.
+\req A list expands in source order as individual commands. An array
+mapping has the traversal and element-binding semantics of \kw{foreach}.
+A template containing multiple occurrences substitutes the item at each
+occurrence. The list form does not promise single evaluation of a repeated
+expression.
+\ex \verb|map addWord state,~ ("s","w","i","e")| performs four calls.
+\hd{Expansion model}
+\req Let $T$ denote the template and let $T[e]$ denote replacement of
+its free mapping positions by the token sequence $e$. The expansion of
+a mapping over $(e_1,\ldots,e_n)$ is the ordered statement sequence
+$T[e_1],\ldots,T[e_n]$. An empty list emits no statements. A missing
+item between delimiters is a constraint violation.
+\req For a mapping over an array $A$, a translator shall introduce a
+binding distinct from all visible user identifiers. The effect shall be
+that of a traversal with that binding as its element and the substituted
+template as its body. A template that updates the element therefore
+updates the original array.
+\ex The following two blocks have the same effect on the elements.
+\begin{verbatim}
+s a=(3,5,7)#[int,4]
+map s ~+=2 a
+\end{verbatim}
+\begin{verbatim}
+s a=(3,5,7)#[int,4]
+foreach item in a:
+  s item+=2
+\end{verbatim}
+Both leave the active prefix equal to $(5,7,9)$ and its length equal to
+three. The capacity remains four.
+\note The meaning of a tilde depends on the translation phase. A free
+tilde in a mapping template is substituted during expansion. A result
+slot in a subroutine application binds a temporary during expression
+evaluation. An ordinary quoted tilde participates in neither operation.
+\clause{Iteration and bounded calls}
+\subsection{Array traversal}
+\req In \verb|foreach x in a:| the element binding \kw{x} designates the
+current element of \kw{a}. Changes to it affect the array. Determine the
+number of iterations at entry. Appending during the loop does not extend
+the traversal.
+\req An array slice \verb|a[l..h]| denotes ascending positions in
+$[l,h)\cap[0,L)$, with $L$ the entry length. The interval is empty for
+reversed endpoints. Slice bounds are clipped, not wrapped. A slice is
+permitted as a traversal operand, not a general array expression.
+\req The optional clause \kw{at pos} introduces a loop-local integer.
+Its value on entry to each iteration is the original array index. Assigning
+to the binding does not affect subsequent positions. The item and position
+names shall differ.
+\req In \verb|foreachpair a,b in v:|, let $l$ be the first selected index
+and $n$ the selected length. For $0\le k<\lfloor n/2\rfloor$, the bindings
+designate slots $l+k$ and $l+n-1-k$. An unpaired middle element is skipped.
+\req The shorthand \verb|foreach Dog:| denotes traversal of \kw{dogs}
+using \kw{Dog} as the binding. A field-qualified shorthand such as
+\verb|foreach Dog.age:| restricts access to the named field.
+\subsection{Counting}
+\req A numeric range \verb|l..h| visits integers starting at $l$ and
+excluding $h$. When the translator cannot establish a finite maximum
+iteration count from the bounds, an explicit statically bounded limit
+shall follow the range. For ordinary endpoints and nonnegative limit $B$
+the iteration count is
+\[
+ \min\{B,\max(0,h-l)\}.
+\]
+Assignment to the visible counter does not modify the induction sequence.
+Use array traversal in place of a counting loop over an array's length.
+\ex \verb|foreach k in 1..8 3:| visits 1, 2 and 3.
+\newpage\subsection{Subroutines and arguments}
+\req A subroutine header declares a name, optionally a comma-separated
+formal parameter list, optionally a call limit, and a terminal colon.
+Formal names shall be distinct. Parameter types are explicit. Forward
+references are permitted within the unit.
+\req A call supplies one argument per formal in declaration order. A scalar
+place supplied to a modifiable formal designates caller storage. A
+non-place scalar expression supplies an initialized temporary. A write
+to that temporary is visible during the call and is discarded at return.
+A caller requiring a persistent result shall supply a writable place
+or a result slot. An output argument may declare
+a fresh name with an explicit compatible type suffix.
+\req A parenthesized call within an expression shall identify exactly one
+result position with \verb|~|. That position shall correspond to a writable
+formal with a determined result size. Bind it to a fresh temporary of
+the formal type, execute the call and substitute the temporary's value.
+Other argument effects remain observable. For open-size results supply a
+sized destination in a direct call. Nested calls complete before their
+enclosing invocation. Numeric functions do not use a result slot.
+\begin{syntax}
+\begin{verbatim}
+-- P5
+twice n::int,result::int:
+  s result=n*2
+main:
+  twice 3,a#int
+  s b=twice(twice(a,~),~)#int
+  w b,'\n'
+\end{verbatim}
+\end{syntax}
+\subsection{Call budgets}
+\req Removing all vertices with explicit call limits from the call graph
+shall leave an acyclic graph. A limit expression shall have a statically
+established finite upper bound.
+\req An outermost invocation of a limited routine establishes a remaining
+call budget for that routine. Admission consumes one unit. Re-entry while
+the outermost invocation is active uses the remaining budget. Return from
+an inner invocation does not restore a unit. When no units remain, the
+body is skipped. The budget is released when the outermost invocation
+returns. A compiler may omit a check it proves cannot reject a call.
+\note A budget bounds total admitted calls in the invocation tree, rather
+than the maximum depth of a single path. A branching recursion can consume
+its budget before reaching the depth indicated by its initial argument.
+\subsection{Argument binding and observable effects}
+\req An effective argument shall be checked against its corresponding
+formal by position. A formal may be modified if a statement assigns
+to it, assigns to a component designated through it, or supplies it
+in a modifiable position of a further call. The relation is transitive
+through calls. A possible assignment need not occur on every control
+path. A modifiable argument is not guaranteed to be assigned on return.
+\req In direct invocation, a scalar place passed to a scalar formal is
+interpreted through the formal's type. Assigning through that formal
+changes the caller's word. An expression materialized as an input is
+evaluated in its own domain and transferred to the formal's type. The
+following effects are distinct even when \kw{n} has the value 5.
+\begin{center}\small
+\begin{tabular}{@{}ll@{}}
+\toprule Argument to a float formal & Value observed by the formal\\\midrule
+\kw{5} & $5.0$\\
+\kw{2+3} & $5.0$\\
+\kw{n} with integer binding & $5\cdot2^{-149}$\\
+\kw{n+0.0} & $5.0$\\
+\verb|toFloat(n,~)| & $5.0$\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req A writable place supplied in two formal positions denotes one
+object. A write through the first binding is visible through the second.
+A copy-and-restore scheme giving two independent values would not
+preserve these semantics. For the following program, execution writes
+6. The first assignment changes \kw{n} from 2 to 3. Both reads in the
+second assignment then observe 3.
+\begin{verbatim}
+-- P6
+bump a::int,b::int:
+  s a++,b+=a
+main:
+  s n=2#int
+  bump n,n
+  w n
+\end{verbatim}
+\req In \verb|name#T| at an output position, a previously unbound
+identifier introduces an object with the explicitly named type. The
+declared output shall fit the formal type. The declaration does not
+authorize implicit type inference. An existing identifier followed
+by a cast is subject to the ordinary place and expression constraints.
+\req The result binding of a tilde application is fresh for that
+evaluation. For an invocation that returns without writing its result
+slot, the slot retains its initialized value. A direct call supplying
+an existing object instead preserves its prior value if the callee
+does not write it. Neither case implies that the callee succeeded.
+\subsection{Admissible bounds and control transfer}
+\req In the reference profile the bound-recognition rules include a
+written integer, a binding with a previously established bound, the
+length or capacity of a bounded array, parenthesization, unary negation
+and addition, subtraction or multiplication of recognized terms.
+An apparently finite expression using division or a user call is not
+by that fact an admissible static bound. A separate explicit maximum
+may be supplied on a counting loop.
+\req For numeric endpoints $l,h$ and an ordinary explicit bound $b$,
+let $B=\max(0,b)$ and $K=\max(0,\min(h-l,B))$, calculated as
+mathematical integers. Bind $l+k$ at the start of iteration $k$ for
+$0\le k<K$. If either endpoint is exceptional, $K=0$. A bound does not
+request additional iterations after the end of the domain.
+\req An array traversal determines its entry interval before entering
+the body. Extension or shortening of the source object does not
+recompute this interval. Loop-local bindings cease to exist on exit.
+The position in a sliced traversal is the selected slot number, not
+the ordinal of the iteration. For pair traversal the two names shall
+be distinct. A numeric range cannot supply the two element places.
+\req A call budget is associated with the limited routine, not with each
+call site in a recursive cycle. For an ordinary nonpositive budget the
+body is not admitted. When the budget is exhausted, later attempted
+calls in that invocation tree execute no body. After the outer invocation
+returns, a subsequent independent invocation starts with its own budget.
+\ex Both calls of \kw{limited} below admit two activations. The program
+writes 4 even though the decreasing integer argument alone would permit
+nine activations per call.
+\begin{verbatim}
+-- P7
+limited n::int,result::int 2:
+  s result++
+  i n>0 limited n-1,result
+main:
+  s c=0#int
+  limited 8,c
+  limited 8,c
+  w c
+\end{verbatim}
+\clause{Hosted command library}\label{host}
+\subsection{Interface notation}
+\req In the signatures below, \kw{I}, \kw{F}, \kw{C}, \kw{B} and \kw{T}
+denote integer, float, character, Boolean and text respectively. \kw{P}
+is an array of integer pixel rows. A leading \verb|>| denotes a writable
+destination, and \verb|+| denotes an object read and modified. The marks
+are descriptive and are not written at a call site.
+\req A command shall be called with its specified arity. A status result
+shall be interpreted before data whose validity depends on that status.
+Environment-specific error messages and presentation of system dialogs
+are implementation-defined.
+\subsection{Console, text and scalar utilities}
+\begin{syntax}
+\begin{verbatim}
+w expression,...             r >T                  y >B
+concat +T,T                  clobber T,I,I,>T      startsWith T,T,>B
+find T,T,I,>I                toInt F,>I            toFloat I,>F
+j I,I,>I                     sinCos F,>F,>F        z I
+cls                          k >C
+\end{verbatim}
+\end{syntax}
+\req \kw{w} emits its arguments in order without inserting separators or
+a terminating newline. \kw{r} reads a line. \kw{y} accepts yes, no, y or n,
+repeating on invalid input and yielding \kw{err} at end of input.
+\kw{cls} clears the terminal. \kw{k} reads a pending key or returns
+\kw{err}. \kw{z} requests a delay in milliseconds.
+\req \kw{concat} appends text or one character up to the available capacity.
+A null character adds nothing. \kw{clobber} replaces the destination by a
+copy of the half-open source interval specified by its second and third
+arguments, truncated to capacity. Source and destination may coincide.
+\req \kw{startsWith} tests the specified prefix. \kw{find} returns the first
+substring index at or after the supplied start, or $-1$ on failure.
+\req \kw{toInt} truncates toward zero. \kw{toFloat} converts numerically
+with floating rounding. \kw{j} produces a pseudorandom integer between
+inclusive bounds. Reversed bounds yield \kw{err}. \kw{sinCos} writes
+the sine followed by the cosine of its radian argument.
+\subsection{Text operations and formatting}
+\req Let $A$ denote the source sequence of length $L$ and $P$ a pattern
+of length $m$. \kw{startsWith} is true exactly if $m\le L$ and
+$A_i=P_i$ for all $0\le i<m$. An empty pattern is a prefix of every
+ordinary text. Comparison here is by character word at the given
+position. The deletion of exceptional characters for text equality is
+not applied to search.
+\req For an ordinary start $s$, \kw{find} returns the least integer $j$
+such that
+\[
+ \max(0,s)\le j\le L-m,\qquad
+ \forall i\in[0,m): A_{j+i}=P_i .
+\]
+If the set is empty or the start is exceptional, the result is $-1$.
+In particular an empty pattern matches at $L$ if $s=L$ and does not
+match if $s>L$. A negative start is clipped to zero rather than wrapped.
+\req For \verb|clobber source,l,h,dest| with ordinary bounds put
+$a=\max(0,l)$ and $b=\min(L,h)$. The new length is
+$\min(C_{\rm dest},\max(0,b-a))$. The character at new index $k$
+is the old character at $a+k$. Exceptional bounds produce an empty
+result. The rule applies even when source and destination are identical.
+\req For \kw{concat} with an array source of length $m$, the number
+appended is $\min(m,C-L)$. The old prefix is preserved. A scalar $N$
+adds nothing. A scalar $E$ may occupy a slot even though it contributes
+no visible text. Unlike an indexed store at position $L$, concatenation
+to a full destination does not replace slot zero.
+\req The reference console prints ordinary integers in base ten.
+Boolean output uses \kw{true} and \kw{false}. Exceptional numeric and
+Boolean output uses \kw{null} and \kw{err}. Ordinary character output
+uses the inverse character mapping. The effect of printing a text value
+is concatenation of its visible characters.
+\req In the Windows profile, integral floating values with magnitude
+below the binary32 representation of $10^{15}$ are printed as decimal
+integers. Other ordinary floating values use the general decimal
+format \verb|%.6g|. These rules allow exponent notation on output.
+The grammar of numeric text input does not accept an exponent. Thus
+formatting followed by parsing need not preserve the value or even
+succeed. A printed zero does not expose its original sign.
+\subsection{Files and devices}
+\begin{syntax}
+\begin{verbatim}
+readFile T,>T,>B        writeFile T,T,>B        selectPath T,>T
+readImage T,>P,>B       print T,>B              print P,>B
+\end{verbatim}
+\end{syntax}
+\req \kw{readFile} reads text with CRLF normalization. \kw{writeFile}
+replaces the named file's contents. The final argument indicates success.
+The path is interpreted by the execution environment, independently
+of source inclusion.
+\req \kw{selectPath} displays a save dialog with an optional initial path.
+The result is a path, without a file write. Cancellation or insufficient
+path capacity produces empty text. \kw{print} prints wrapped text or a
+scaled image. Cancellation, empty input or failure produces false.
+\req \kw{readImage} selects a decoder by content. The reference profile
+supports PNG, JPEG, GIF and BMP, including monochrome BMP. Row zero is
+uppermost. Fully transparent pixels become \kw{null}. No distinct alpha
+channel is retained. On decode failure or insufficient capacity the
+destination length is zero and the status is false.
+\subsection{HTTP and Windows identity}
+\begin{syntax}
+\begin{verbatim}
+windowsAccount >T                 inGroup T,>B
+webRequest T,T,T,T,T,T,>T,>I      authRequest T,T,T,T,T,>T,>I
+httpsListen T,T,>B                httpsGet I,>T,>B
+callerInGroup T,>B                httpsReply I,T,>B
+httpsClose
+\end{verbatim}
+\end{syntax}
+\req \kw{windowsAccount} supplies the current Windows account name.
+\kw{inGroup} checks enabled membership in the current access token using
+a qualified group name or SID. Absence or disabled membership yields
+false. A failed lookup or token check yields \kw{err}.
+\req The arguments of \kw{webRequest} are method, protocol, host, target,
+headers, body, response and status. The host may include a port. Header
+entries are separated by line feeds. Redirects are returned to the caller.
+The reference profile reports \kw{err} for transport failure, response
+truncation or timeout.
+\req \kw{authRequest} takes method, authentication mode, host, target,
+body, response and status. It uses HTTPS and the current Windows identity.
+The mode \kw{"kerberos"} restricts authentication to Kerberos.
+The mode \kw{"negotiate"} permits Windows negotiation, including NTLM.
+The program shall select an intended, trusted destination. No raw ticket
+object is exposed to the program.
+\req The server interface supports one listener and at most one pending
+caller. \kw{httpsListen} registers a URL prefix with an authentication
+mode and returns success. Certificate binding and prefix authorization
+are environment prerequisites.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule State & Operation and condition & Resulting state\\\midrule
+Closed & \kw{httpsListen} succeeds & Listening\\
+Listening & \kw{httpsGet} returns true & Pending\\
+Listening & Timeout or handled challenge & Listening\\
+Pending & \kw{callerInGroup} & Pending\\
+Pending & \kw{httpsReply} completes or fails & Listening\\
+Any & \kw{httpsClose} & Closed\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req \kw{httpsGet} accepts a timeout from 0 through 60000 milliseconds.
+A true result indicates an authenticated GET and supplies the target
+including its query. Timeout and internally handled requests yield false.
+Errors yield \kw{err}. The program shall reply before requesting another
+caller. Membership checks without a pending caller yield \kw{err}.
+\req \kw{httpsReply} accepts a status from 200 through 599 and up to
+65536 characters of text. It reports send success and releases the caller
+even on failure. Closing the listener discards any pending request.
+\subsection{Window and input}
+\begin{syntax}
+\begin{verbatim}
+g T,I,I       d P       c I,I,I,>I       h T,>B       m >I,>I,>B
+\end{verbatim}
+\end{syntax}
+\req \kw{g} creates a window with a title, width and height. Closing it
+terminates the application. \kw{d} displays rows of pixels indexed as
+\verb|pixels[y][x]|. \kw{c} encodes red, green and blue components as an
+integer. Clip each ordinary component independently to the inclusive
+range $[0,255]$. For the resulting components the encoding is
+$65536r+256g+b$. An exceptional component yields \kw{err} for the
+entire color. Thus $(300,-5,0)$ encodes as 16711680.
+\req \kw{h} reports key state. \kw{m} supplies relative motion to the
+right and down, followed by the left-button state. The reference window
+releases pointer capture on Escape and restores it on a click.
+\subsection{Stream boundaries in the Windows profile}
+\req Flush pending console output before waiting for line input.
+For \kw{r}, set the destination length to zero and process successive
+bytes in order. Discard CR. Stop at LF, byte 26 or end of input.
+Append each other converted byte while capacity remains. Continue
+consuming the line after reaching capacity. The terminator is not
+stored. An empty line and immediate end of input both yield length
+zero. No Boolean success indication is implicit in this length.
+\req For \kw{y}, disregard ASCII spaces and CR and compare letters
+without regard to ASCII case. An invalid completed answer consumes
+that line, emits the prompt \verb|yes or no? | (including the final space) and requires another answer. At end of input accept a valid
+unterminated answer. If none is available, return \kw{err}. A rejected
+line does not imply a negative answer.
+\req A delay of zero, a negative delay or an exceptional delay
+requests no positive waiting interval. Output flushing and window
+event handling can still take time. A delay is not a clock reading.
+A pending-key query cannot distinguish all reasons for the absence
+of a key. Clearing a console does not erase bytes already delivered
+to a redirected output stream.
+\req The two bounds of \kw{j} shall be ordinary for an ordinary
+result. Exceptional bounds give \kw{err}. Equal ordinary bounds
+determine the result uniquely. Independent calls need not return
+distinct values. No reproducibility across launches or probability
+distribution is specified.
+\subsection{External objects and partial results}
+\req A pathname denotes a host object at the time of the operation.
+A relative run-time path is resolved in the process working directory.
+Two unequal text values can denote the same host object. No command
+reserves a path for a subsequent command merely by returning it.
+\req If opening for \kw{readFile} fails, store false and retain the old
+destination. After opening, start an empty destination. Hold a CR
+pending until the next byte. Before LF discard the pending CR and
+append one LF. Before any other byte emit the pending CR and process
+the new byte. Discard a pending CR at end of file. Once capacity is
+exhausted, discard further output. Successful completion can therefore
+produce a proper prefix. A read failure after opening can leave a
+partial destination. The status governs use of that result.
+\req Opening for replacement can truncate an existing file before
+the first output byte is accepted. Failure of \kw{writeFile} does
+not restore the previous file or guarantee deletion of a partial
+file. Success alone gives no guarantee against a later device failure.
+An empty text can successfully replace a file with zero bytes.
+\req For \kw{readImage}, a successful image of width $w$ and height
+$h$ has outer length $h$ and each active row has length $w$.
+The capacities shall accommodate both dimensions for success. Use
+the outer length and status to determine validity after failure.
+No clearing of inactive pixel storage is implied. A printer accepting
+a job does not establish that paper was delivered. A false print
+result does not imply that no pages were produced.
+\subsection{Identity and request failure transitions}
+\req The reference account spelling is the Windows SAM-compatible
+name. A failed query or insufficient capacity yields empty text,
+never a prefix identifying a different principal. The local token
+and the token of a pending caller are distinct sources of membership
+information. Failure of a caller check shall not cause a retry under
+the local identity.
+\req For either HTTP client, an ordinary status describes a received
+HTTP response. In particular, a rejection such as 403 can be a
+completed exchange. An exceptional status does not establish that
+the server failed to receive the request. The response object shall
+not be relied upon as a complete body in this case. Retrying a
+request can repeat its external effects.
+\req The following transitions supplement the listener table. A
+consumed request cannot be used for a second response. A failed
+attempt to send an automatic response yields \kw{err} from the
+receive operation.
+\begin{center}
+\begin{tabular}{p{.37\linewidth}p{.53\linewidth}}
+\toprule
+Event & Required reference behavior\\\midrule
+Listen while already active & Return false and retain the current listener.\\
+Receive while closed & Clear the target and return \kw{err}.\\
+Receive while pending & Attempt a 403 response to the old request,
+release it and return \kw{err} without accepting another.\\
+Receive while listening with an invalid timeout & Clear the target
+and return \kw{err} without waiting.\\
+Challenge, denial, unsupported method or excessive target length &
+Attempt 401, 403, 405 or 414 respectively. On successful handling
+return false without exposing a caller.\\
+Reply without a request & Return false. No caller is established.\\
+Close while closed & Remain closed.\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req Identity comes from the authenticated request context. Text
+supplied in a URL, a header or a body cannot establish that context.
+A successful group check applies only to the current request.
+\subsection{Window preconditions and observations}
+\req In the reference profile each window dimension shall be an
+ordinary integer from 1 through 10000 inclusive. An invalid dimension
+or failure to create the window is diagnosed. A drawing request
+without a window is diagnosed and displays no frame. Repeated
+missing-window diagnostics may be suppressed. Programs shall establish
+a window before relying on keyboard state or relative pointer motion.
+\req Input commands sample host state. Two consecutive calls need
+not observe a single atomic device snapshot. A change between samples
+can escape observation. A draw is not a synchronization operation
+with vertical refresh. An input observation does not certify that a
+previously submitted frame has reached the display.
+
+
+\clause{Optional graphics procedures}
+\subsection{Binding and representations}
+\req The reference translator supplies requested graphics helpers and their
+dependencies when no corresponding user definition exists. A replacement
+shall satisfy the call signatures used by its callers. These procedures
+operate on ordinary arrays. No implicit scene, camera or matrix state is
+required.
+\req A vertex has components $(x,y,z)$ optionally followed by $(u,v)$.
+Components are floats. For \kw{vertex3D} and \kw{store3D}, a false
+layout selector uses \verb|data[index][axis]|. A true selector uses
+\verb|data[axis][index]|. The procedures read and write respectively.
+\begin{syntax}
+\begin{verbatim}
+vertex3D data,index,byAxis,point
+store3D data,index,byAxis,point
+rotate3D point,axis,radians,result
+transform3D point,matrix,result
+clipNear a,b,c,nearZ,polygon
+project3D point,centerX,centerY,focal,nearZ,result,visible
+\end{verbatim}
+\end{syntax}
+\req \kw{rotate3D} selects the $x,y,z$ axis by 0, 1, 2 respectively.
+\kw{transform3D} applies a three-row affine matrix to $(x,y,z,1)$.
+Texture coordinates pass through the transformation. \kw{clipNear}
+clips a triangle against the near plane. The result can require four
+vertices. \kw{project3D} projects toward positive depth with focal length
+in pixels. The visibility output governs use of the projected result.
+\subsection{Rasterization and interpolation}
+\begin{syntax}
+\begin{verbatim}
+weights3D a,b,c,px,py,wa,wb,wc
+pixelRange first,second,third,size,low,high
+affine a,b,c,wa,wb,wc,params,u,v
+perspective a,b,c,wa,wb,wc,params,u,v
+sampleTexture image,u,v,color
+drawTriangle screen,depth,a,b,c,color
+drawTriangle screen,depth,a,b,c,image,mapper,params
+\end{verbatim}
+\end{syntax}
+\req \kw{weights3D} determines barycentric weights at a projected sample.
+\kw{pixelRange} supplies clipped integer bounds with an exclusive upper
+endpoint. For weights $w_i$, depths $z_i$ and texture component $t_i$,
+the two predefined mappers compute, for valid denominators,
+\[
+ t_{\rm affine}=\sum_{i=1}^3 w_i t_i,\qquad
+ t_{\rm perspective}=
+ \frac{\sum_{i=1}^3 w_i t_i/z_i}{\sum_{i=1}^3 w_i/z_i}.
+\]
+\req The mapper name is resolved during translation. A user procedure may
+replace the formula using the same argument order. Sampling clamps
+normalized texture coordinates to image bounds. Null coordinates with
+the default sampler and fully transparent samples suppress the pixel.
+\req A solid color may be followed by \kw{none}. A null depth argument
+selects submission order. Otherwise supply a floating depth buffer with
+at least the screen dimensions and clear it to \kw{null} each frame.
+The nearest positive depth wins.
+\subsection{Reference geometry and boundary conventions}
+\req Number axes from zero. For rotation about axis $i\in\{0,1,2\}$,
+let $j=(i+1)\bmod3$ and $k=(i+2)\bmod3$. From the original pair
+$(a,b)=(p_j,p_k)$ compute
+\[
+ p'_j=a\cos\theta-b\sin\theta,\qquad
+ p'_k=a\sin\theta+b\cos\theta .
+\]
+An invalid axis or fewer than three coordinates clears the result.
+A transformation matrix shall supply at least three rows of four
+entries. For $0\le i<3$, the result component is
+$m_{i0}x+m_{i1}y+m_{i2}z+m_{i3}$. A missing row or entry clears
+the result. The coordinate calculations use the original input point.
+\req For near-plane depth $d>0$, clipping processes the directed edges
+$(c,a),(a,b),(b,c)$ in that order. For a strict crossing from $p$ to
+$q$ append a vertex with
+\[
+ t=(d-p_z)/(q_z-p_z),\qquad h_i=p_i+(q_i-p_i)t,\qquad h_z=d.
+\]
+Interpolate only components present in both endpoints. Then append $q$
+if $q_z\ge d$. Equality to the plane alone does not create an additional
+intersection. Invalid depth, a missing spatial coordinate, or output
+capacity below four vertices of five components produces an empty polygon.
+\req For projection require at least three components, positive $z$,
+an ordinary near-plane value and $z\ge d$. With focal length $f$ and
+center $(c_x,c_y)$, compute $s=f/z$ and
+\[
+ (x',y',z')=(c_x+xs,\ c_y-ys,\ z).
+\]
+The vertical screen axis increases downward. Insufficient result capacity
+or an exceptional projected coordinate clears the result and leaves
+visibility false. Visibility here does not test the viewport boundaries.
+\req For screen vertices $a,b,c$ and sample $p$, put
+$[u,v]=u_xv_y-u_yv_x$ and $D=[a-c,b-c]$. The weights are
+\[
+ w_a=[p-c,b-c]/D,\quad w_b=[a-c,p-c]/D,\quad
+ w_c=1-w_a-w_b.
+\]
+A degenerate triangle produces no accepted samples. The sampling point
+of column $i$ and row $j$ is $(i+0.5,j+0.5)$. A point is inside if all
+three weights are nonnegative. This includes exact edge points.
+\req The candidate interval on an axis of size $n$ starts at the truncated
+minimum coordinate clipped to $[0,n]$. Its exclusive end is the smaller
+of $n$ and one plus the truncated, clipped maximum. Each raster axis
+is limited to 32768 iterations.
+\req The reference depth is
+$z_p=1/(w_a/z_a+w_b/z_b+w_c/z_c)$. It shall be positive. With depth
+testing, a sample passes if the stored depth is null or strictly greater
+than $z_p$. An equal depth retains the earlier pixel.
+\req For a normalized texture coordinate $u$ and positive extent $n$,
+select $\min(n-1,\max(0,\lfloor un\rfloor))$. Select the row using
+$v$ and image length, then the column using $u$ and the selected row's
+length. Empty images, empty rows or exceptional coordinates give a null
+sample. A null or erroneous color changes neither color nor depth.
+These rules specify the supplied procedures. User replacements have
+the semantics of their own bodies.
+\clause{Program execution}
+\subsection{Entry and arguments}
+\req A hosted application shall define one \kw{main} with no call budget.
+The test translation mode of Clause~\ref{testing} provides an alternative
+entry point. An application may declare parameters of scalar type,
+bounded text and a final bounded array of bounded text arguments.
+A structure, an open text extent or an ordinary numeric array shall
+not be a parameter of \kw{main}.
+\req Bind command-line words in parameter order after the executable
+name. A missing scalar word yields \kw{null}. A missing text word
+yields an empty sequence. A word that cannot be parsed as the selected
+numeric type yields \kw{err}. A list of words consumes the remaining
+arguments up to its capacity. Host quoting and splitting precede these
+language-level operations.
+\subsection{Control and completion}
+\req Execution begins with an invocation of the entry routine. Bindings
+created by a subroutine invocation are local to that activation, except
+for the object identities supplied through parameters. Reaching the end
+of a body has the same control effect as an unconditional return.
+Returning from the application entry routine terminates ordinary execution.
+\req Every loop has a finite iteration domain or an explicit bound.
+Every directed call cycle crosses a bounded routine. Progress therefore
+depends on completion of primitive operations and on the availability
+of execution resources. An input operation may wait for the environment.
+An operation count does not specify a maximum elapsed time.
+\req The externally observable result comprises effects on caller
+objects, output, files, requests and the execution environment. An
+implementation shall preserve the specified dependencies between these
+effects, including when arguments designate shared storage.
+\subsection{Resource exhaustion and interrupted operations}
+\req Distinguish four points of failure. Translation can fail before
+an executable exists. Launch can fail before the entry invocation.
+Admission can fail before a callee begins. An external operation can
+fail after execution has already produced effects. Only the latter two
+are events inside a running language program.
+\req A translator unable to represent the required activation size
+shall diagnose the failure. Failure to obtain resources for translation
+shall not be reported as a successful translation. The existence of
+a product from an earlier translation does not establish success of
+the current one.
+\req In the Windows profile, failure of the checked call-depth or
+storage guard skips the affected call. No statement of its body runs.
+Resume at the continuation of that call. Preserve already completed
+argument effects. The skipped body performs no write to a supplied
+destination. A fresh result object consequently retains its initial
+value. Do not synthesize a write of \kw{err} to every output.
+\req The first report of a resource guard failure flushes pending
+output and identifies the failed guard. The reference messages are
+\begin{syntax}
+\begin{verbatim}
+[out of memory, so a call was skipped]
+[too many calls inside calls, so a call was skipped]
+\end{verbatim}
+\end{syntax}
+Subsequent reports can be suppressed. A source-level call limit
+reached in ordinary execution requires neither message. A program
+cannot infer a count of skipped invocations from diagnostic output.
+\req On a recoverable host failure, apply the failing command's
+status and destination rules and continue with the next operation.
+A false status or an exceptional value does not unwind an invocation.
+Loss of the process, forced cancellation by the host or failure to
+launch supplies no continuation in the terminated process. Earlier
+externally committed effects remain observable. No implicit cleanup
+statement, final output flush or rollback is guaranteed on forced
+termination.
+
+\clause{Testing and analysis}\label{testing}
+\subsection{Test translation}
+\req A test source named \kw{p.test.halt} is paired with \kw{p.halt}.
+The latter supplies the program declarations. Test procedures shall have
+no arguments. A test source shall not define \kw{main}. Test procedures
+may invoke program subroutines, but shall not invoke each other.
+\req The command \verb|a condition message,...| evaluates an assertion.
+A result other than true records a failure with the source location,
+test name and diagnostic arguments. A successful assertion produces
+no diagnostic. The test runner executes the tests without invoking the
+ordinary application entry point.
+\subsection{Coverage}
+\req Coverage mode associates a binary indicator with each reportable
+program line. Execution changes its indicator from zero to one. Several
+operations derived from one source line share an indicator. Test source
+lines are excluded. Reports use source-relative line numbers.
+\req A read or write of a structure field covers the enclosing type and
+the selected field. A tuple initialization covers the fields supplied.
+An unused local declaration does not cover its fields. A whole-object
+copy does not by itself cover each field separately. Generic instances
+and split representations share the declaration's indicators.
+\subsection{Cost model}
+\req A cost report describes bounds under a translator-defined operation
+model. A sequence contributes the sum of its component costs. A selection
+admits an upper bound given by its decision cost and the maximum cost
+of a reachable branch. A bounded loop admits the bound
+$C_{\rm entry}+B(C_{\rm step}+C_{\rm body})+C_{\rm exit}$.
+\req The reference report uses parameter names for symbolic input sizes
+where available. Costs, estimates and source shares are analysis results.
+They do not prescribe instruction counts or physical execution times.
+\appendix
+\clause{Syntactic summary (normative)}\label{grammar}
+\subsection{Notation}
+\req Quoted strings are terminals. Juxtaposition denotes concatenation,
+a vertical bar denotes alternatives, square brackets enclose an option,
+and braces enclose zero or more repetitions. Parentheses group grammar
+expressions. Unquoted \kw{S} denotes a nonempty separator, \kw{NL} a
+logical line boundary, and \kw{IN} and \kw{OUT} indentation transitions.
+Comments and empty lines have been removed. Lexical classes are as defined
+in Clause~\ref{lexical}. The grammar describes normalized statements. Contextual
+rules resolve declaration suffixes, switch extents and template substitution.
+\begin{syntax}
+\begin{verbatim}
+file        = { include } { declaration }
+include     = "include" S { S } path NL
+declaration = structure | routine
+structure   = id [ S id ] ":" NL IN field { field } OUT
+field       = id "::" type NL
+routine     = id [ S formals ] [ S expr ] ":" block
+formals     = formal { "," formal }
+formal      = id "::" type
+type        = scalar | id [ "[" type "]" ] | array
+scalar      = "int" | "float" | "char" | "bool"
+array       = "[" type [ "," integer ] [ "," layout ] "]"
+layout      = "together" | "split"
+block       = NL IN statement { statement } OUT
+statement   = simple NL | branch | traversal | mapping NL
+branch      = "i" S expr S arm { "e" S "i" S expr S arm }
+              [ "e" S arm ]
+arm         = simple NL [ continuation ]
+            | branch | traversal
+simple      = set | swap | call | output | return | assertion
+guard       = ":" expr
+set         = "s" [ guard ] S binding { "," binding }
+binding     = place [ "=" expr ] [ [ S ] "#" type ]
+            | place ( "++" | "--" )
+            | place ( "+=" | "-=" | "*=" | "/=" ) expr
+swap        = "sXor" S place "=" place
+call        = id [ guard ] [ S actuals ]
+actuals     = actual { "," actual }
+actual      = expr | id "#" type
+output      = "w" [ guard ] S expressions
+return      = "HALT" [ guard ]
+assertion   = "a" [ guard ] S expr S expressions
+\end{verbatim}
+\end{syntax}
+\clearpage
+\subsection{Traversal and expressions}
+\begin{syntax}
+\begin{verbatim}
+traversal   = "foreach" S iteration ":" block
+            | "foreachpair" S id "," id S "in" S sequence ":" block
+iteration   = id S "in" S sequence [ S "at" S id ]
+            | id S "in" S expr ".." expr [ S expr ]
+            | id [ "." id ]
+sequence    = postfix [ "[" expr ".." expr "]" ]
+mapping     = "map" S template S collection
+collection  = "(" [ expressions ] ")" | sequence
+expressions = expr { "," expr }
+expr        = switch | disjunction
+switch      = "x" S expr S alternative { "|" alternative }
+              [ "|" expr ]
+alternative = expr "," expr
+disjunction = conjunction { ( "|" | "@x@" | "@n@" ) conjunction }
+conjunction = comparison { "&" comparison }
+comparison  = sum [ ( "=" | "!=" | "<" | ">" | "<=" | ">=" ) sum ]
+sum         = product { ( "+" | "-" ) product }
+product     = power { ( "*" | "/" | "%" ) power }
+power       = "-" power | postfix [ "^" power ]
+postfix     = primary { "." id | "[" expr "]" | "#" scalar }
+place       = id { "." id | "[" expr "]" }
+primary     = literal | id | "(" expressions ")" | application
+application = id "(" argument { "," argument } ")"
+argument    = expr | "~"
+literal     = integer | fraction | character | string
+            | "true" | "false" | "null" | "err"
+integer     = digit { digit }
+fraction    = integer "." integer
+id          = initial { initial | digit }
+initial     = letter | "_" | extended-byte
+digit       = "0" | "1" | "2" | "3" | "4"
+            | "5" | "6" | "7" | "8" | "9"
+\end{verbatim}
+\end{syntax}
+\subsection{Lexical productions and disambiguation}
+\req In the following productions, \kw{byte(a,b)} denotes an external
+source byte with decimal value in the closed interval $[a,b]$.
+These numbers refer to external bytes before the character permutation
+of Annex~\ref{encoding}. The production for a source path is separate
+from the production for a string value.
+\begin{syntax}
+\begin{verbatim}
+letter        = byte(65,90) | byte(97,122)
+extended-byte = byte(128,255)
+apostrophe    = byte(39,39)
+quote         = byte(34,34)
+backslash     = byte(92,92)
+escape        = backslash ( "n" | "t" | quote
+                          | apostrophe | backslash )
+character     = apostrophe ( char-byte | escape ) apostrophe
+string        = quote { text-byte | escape } quote
+path          = quote path-byte { path-byte } quote
+S             = " "
+\end{verbatim}
+\end{syntax}
+\req In a portable source, \kw{char-byte} and \kw{text-byte} denote
+noncontrol bytes other than the applicable closing delimiter and
+backslash. A \kw{path-byte} excludes the closing quote and control
+bytes. \kw{NL} is a physical line boundary after comment removal.
+For each increase by one indentation level emit one \kw{IN} before
+the next statement. For each level closed emit one \kw{OUT}. Close
+all remaining levels at the end of each file. The first executable
+line of a file shall not be indented.
+\req In statement position a recognized statement word takes precedence
+over the generic call production. A call is resolved against the names
+of the available subroutines and commands. In expression position,
+a literal word takes precedence over the identifier production.
+The \kw{x} of a switch shall be distinguished from a place named
+\kw{x} by the following selector and alternative fields.
+\req At a given switch nesting depth, split alternatives at unquoted
+vertical bars outside grouped subexpressions. Within each keyed
+alternative, the first ungrouped comma separates key and result.
+Parenthesize a logical disjunction used within a case. A nested
+switch consumes the remainder of its enclosing field unless explicitly
+delimited. Determine these boundaries before applying the arithmetic
+precedence rules to a component expression.
+\req A template is a command field sequence with one or more substitution
+positions. Its expansion shall yield a valid command for every item.
+A program-level declaration shall not be generated by mapping.
+\req The application production denotes either a numeric function without
+a result slot or a subroutine with exactly one slot. In an initializer,
+a terminal type suffix introducing a binding takes precedence over a cast.
+An expression list enclosed in parentheses denotes an aggregate initializer
+where a corresponding aggregate is required.
+\subsection{Template and layout recognition}
+\req The following productions complete the template category.
+Each ordinary atom consumes one complete lexical token. The notation \kw{ordinary}
+excludes the delimiters listed in the productions, separators,
+unquoted tildes and line boundaries. A quoted token is indivisible.
+\begin{syntax}
+\begin{verbatim}
+template    = part { part }
+part        = ordinary | quoted | S | hole | group
+quoted      = character | string
+hole        = "~"
+group       = "(" { part } ")" | "[" { part } "]"
+body        = statement { statement }
+continuation = IN body OUT
+\end{verbatim}
+\end{syntax}
+\req Scan a mapping from left to right with a stack for matching
+opening and closing delimiters. Ignore delimiters inside quoted
+tokens, consuming each escape as one unit. The last separator at
+stack depth zero divides the template from the collection. Require
+at least one hole in the template, including holes inside groups.
+Substitution precedes recognition of the resulting command. A
+quoted tilde never acquires the role of an expression result slot.
+A tilde inside an item supplied by the collection is outside the
+original template and is not recursively replaced by that mapping.
+\req Use a stack of indentation levels initially containing zero.
+Ignore a line containing only indentation or a comment. For the
+next significant line at level $k$ with stack top $j$, perform
+the following transition before consuming its first token.
+\begin{center}
+\begin{tabular}{lp{.68\linewidth}}
+\toprule
+Relation & Transition\\\midrule
+$k=j$ & Continue at the current level.\\
+$k=j+1$ & Require an open body or an eligible inline arm. Push $k$
+and emit \kw{IN}.\\
+$k>j+1$ & Reject the missing intermediate body.\\
+$k<j$ & Pop and emit one \kw{OUT} until the top is $k$.
+Reject an unsatisfied mandatory body.\\
+\bottomrule
+\end{tabular}
+\end{center}
+\req Supply a final logical line boundary for an unterminated last
+line. At end of file return to level zero. A mandatory block cannot
+be satisfied by an empty line, a comment, or a line in a different
+file. A continuation after an inline command belongs to the open
+arm. Match an \kw{e} only to an immediately preceding eligible branch
+at the same indentation. Interpret an initial \kw{i} after \kw{e}
+as the next test in that chain. A final unconditional arm closes the
+chain.
+\newpage\subsection{Contextual acceptance}
+\req Apply the following checks in addition to recognition of the
+productions. The checks specify acceptance independently of diagnostic
+order. A syntactically valid identifier is not sufficient to establish
+a declaration, type or call target.
+\begin{enumerate}
+\item Classify the top-level header using its body and formal fields.
+Resolve type names over the translation unit. Substitute actual type
+parameters before checking field selection, layout and finite containment.
+\item Partition a binding list only at commas outside quoted tokens
+and nested delimiters. Resolve each declaration group and its explicit
+type suffix. A suffix belonging to a binding is removed before checking
+the initializer as an expression. Parentheses can enclose a conversion
+that is part of the initializer.
+\item Resolve a place from left to right. A field requires a declared
+member of the current structure. A subscript requires an array and an
+integer index. Use the resulting element or member type for the next
+selection. A computed scalar is not a writable place.
+\item Resolve each call by name and arity. Match actuals by position.
+For an output that requires storage, supply a compatible place, an
+allowed explicit output declaration or the unique result slot of an
+application. A modifiable scalar formal of a user subroutine also
+accepts a computed value through a temporary with no write-back.
+Check a slot against the corresponding formal before typing the
+enclosing expression. The slot counts toward the arity.
+\item Apply expression typing, assignment compatibility, control
+bounds and call-cycle checks also to code behind constant false
+conditions. Execution-time selection does not remove source text
+from the translation unit.
+\end{enumerate}
+
+\clause{Reference profile (normative)}\label{encoding}
+\subsection{Character representation}
+\req Let $b$ be an unsigned external byte. Its internal character number
+is $b+d$ with the offset $d$ given below. Conversion to an external byte
+uses the inverse permutation. Character ordering and numeric reinterpretation
+therefore differ from byte ordering.
+\begin{center}
+\begin{tabular}{@{}rrl@{}}
+\toprule Inclusive byte interval & Offset & Category\\\midrule
+0--31 & $+95$ & Control bytes\\
+32--47 & $+30$ & Space and punctuation\\
+48--57 & $-48$ & Decimal digits\\
+58--64 & $+20$ & Punctuation\\
+65--90 & $-29$ & Uppercase letters\\
+91--96 & $-6$ & Punctuation\\
+97--122 & $-87$ & Lowercase letters\\
+123--126 & $-32$ & Punctuation\\
+127--255 & $0$ & Remaining bytes\\
+\bottomrule
+\end{tabular}
+\end{center}
+\subsection{Translation resources}
+\req The following values describe reference storage capacities. They
+are not independent guarantees of acceptance. Expansion, generated code,
+internal sentinels and nested aggregates can consume additional slots.
+A program requiring a larger representation is outside this profile.
+\begin{center}
+\begin{tabular}{@{}lr@{}}
+\toprule Resource & Capacity\\\midrule
+Source file records, including the root and test file & 256\\
+Combined source buffer, bytes & 30\,000\,000\\
+Physical code line, before the terminating slot & 999\\
+Identifier, bytes & 59\\
+Internal line records & 50\,000\\
+Fields per structure & 100\\
+Formal parameters per routine & 50\\
+Type descriptors & 3\,000\\
+Subroutine descriptors & 5\,000\\
+Simultaneously addressable variables & 5\,000\\
+\bottomrule
+\end{tabular}
+\end{center}
+\clause{Behavioral requirements (normative)}\label{contract}
+\subsection{Interpretation of requirements}
+\req A paragraph introduced by \emph{Example} or \emph{Note} is
+informative. In normative text, \emph{shall} imposes a requirement,
+\emph{shall not} imposes a prohibition, \emph{may} grants permission
+and \emph{should} identifies a recommendation. A definition, equation
+or table specifying a result constrains that result even in the absence
+of the word \emph{shall}.
+\req A portable program satisfies the grammar, the accompanying
+constraints, and the stated conditions for portability. The reference
+profile additionally specifies behavior of the supplied Windows
+environment. A reference-profile observation does not by itself
+establish a requirement on another host.
+\req A conforming implementation shall preserve the observable behavior
+specified for each accepted portable program within its documented
+resource limits. Any extension shall be distinguishable from a change
+to a required result. The portability constraints below restrict source programs independently of any additional diagnostics offered by a translator.
+\subsection{Diagnostic obligations}
+\req A unit violating a syntax rule or a translation constraint requires
+at least one diagnostic. Which violation is diagnosed first, recovery
+after the first diagnostic and diagnostic wording are unspecified.
+
+\req No diagnostic is required merely because execution produces
+\kw{null}, \kw{err} or an unsuccessful host status. In particular,
+a constant expression such as \verb|1/0| is a valid source expression
+whose value is \kw{err}. An error in operand syntax or a reference to
+an unknown name is a translation violation even in unreachable code.
+\req The following source units are independent negative tests. Each
+requires a diagnostic. A test harness shall isolate generated outputs
+between translations. The required observation is a diagnostic, not
+a particular process exit code.
+\begin{syntax}
+\begin{verbatim}
+-- D1: duplicate local
+main:
+  s n#int
+  s n#int
+\end{verbatim}
+\end{syntax}
+\begin{syntax}
+\begin{verbatim}
+-- D2: cyclic type containment
+link:
+  next::link
+main:
+  HALT
+\end{verbatim}
+\begin{verbatim}
+-- D3: unbounded call cycle
+first:
+  second
+second:
+  first
+main:
+  first
+\end{verbatim}
+\begin{verbatim}
+-- D4: a result position that is read only
+copy source::int,target::int:
+  s target=source
+main:
+  s n#int
+  w copy(~,n)
+\end{verbatim}
+\begin{verbatim}
+-- D5: a condition cannot suppress name resolution
+main:
+  i false w missing
+\end{verbatim}
+\begin{verbatim}
+-- D6: type mismatch in a numeric primary
+main:
+  w sin(true)
+\end{verbatim}
+\end{syntax}
+\subsection{Implementation documentation}
+\req The implementation shall identify the character mapping, supported
+source encoding, maximum translation resources, floating format, and
+host conversion and math environment. It shall state any deviations
+from the reference profile. In particular, the word representation
+of exceptional values shall be documented wherever representation
+transfer is exposed.
+\req A hosted implementation shall document command-line tokenization,
+filesystem path interpretation, external character encoding, numeric
+output format, device availability, clock resolution for requested
+delays and the externally observable result of resource exhaustion.
+No specific pseudorandom sequence or timing of external input is
+required by this definition.
+\subsection{Test observations}
+\req For a successful pure computation the observations are its
+result type, value and subsequent effects on reachable objects.
+Where a scalar representation is observed through a defined view,
+agreement on its printed decimal approximation alone is insufficient.
+For text, equality of console rendering alone cannot establish
+equality of lengths or element positions.
+\req For a host-dependent operation, compare the observations under
+the same specified environment and input events. An unsuccessful
+external request is not by itself a conformance failure. Returning
+a status contrary to the specified interpretation of that failure is.
+\req For a test translation, observations include recorded assertion
+failures. For coverage execution, compare the mapping from source
+identity and physical line number to indicator. Neither the order
+of records for distinct files nor internal label numbering is a
+language-level identity.
+\subsection{Portability constraints on observable effects}
+\req A portable exchange shall involve identical or disjoint places,
+as determined by the path rule. A raw word supplied to an interface
+requiring an ordinary floating value shall encode a finite ordinary
+value in the target profile. Use the specified exceptional encodings
+only where the interface admits exceptional operands. An arbitrary
+NaN payload does not provide a portable third exceptional value.
+\req Outside the assignment selection rules, a nested switch shall
+have selectors, keys and fallback expressions whose evaluation has
+no observable side effects. This includes changes to a call budget
+observable by a subsequent invocation. To require a single evaluation
+at a particular point, evaluate into a local in a separate statement.
+This constraint preserves the specified selected value and does not
+authorize evaluation of an unselected branch with observable effects.
+\req For independent external events, the allowed traces are the
+interleavings preserving program order and the order of events imposed
+by each host interface. A result depending on the arrival order must
+be consistent with one such trace. Cancellation can cut a trace at
+the interruption point. It cannot justify an earlier observation
+inconsistent with every permitted trace.
+
+\note The examples and negative units discriminate particular behaviors.
+Passing them is necessary for the corresponding rules but cannot prove
+equivalence for all valid programs.
+\clause{Conformance examples (informative)}
+\subsection{Array positions and mutation}
+\begin{verbatim}
+-- P8
+main:
+  s a=(2,4,6,8)#[int,6]
+  foreach item in a[1..3] at pos:
+    s item+=pos
+  w a[1],',',a[2],',',a.len,'\n'
+\end{verbatim}
+The expected output is \kw{5,8,4} followed by a line feed. The iteration
+domain is the intersection of the slice with the original active prefix.
+\subsection{A bounded recursive procedure}
+\begin{verbatim}
+-- P9
+factorial n::int,result::int 12:
+  s result=1
+  i n>1 factorial n-1,result
+    s result*=n
+main:
+  w factorial(5,~),'\n'
+\end{verbatim}
+The expected output is \kw{120}. Five calls are admitted. The multiplication
+in each selected branch occurs after the recursive call returns.
+\newpage\subsection{Executable boundary cases}
+Compare the following programs in separate working directories.
+Outputs below use a logical line feed for each displayed line ending.
+The identifiers in comments identify cases in the companion runner.
+\hd{Re-entry and aliasing}
+\begin{syntax}\footnotesize
+\begin{verbatim}
+-- P10
+alter a::int,b::int:
+  s a++,b+=a
+main:
+  s x=7#int
+  i true s x#int
+    w x,' '
+    s x=3
+    w x,' '
+  w x,'\n'
+  foreach k in 0..3:
+    s v#int
+    w v,','
+    s v=4
+  w '\n'
+  s a=(3,4,5)#[int,3]
+  alter a[0],a[3]
+  sXor a[1]=a[1]
+  w a[0],',',a[1],'\n'
+  s t="ab"#[char,5]
+  concat t,t
+  w t,'\n'
+  s t="prev"
+  readFile "absent.txt",t,ok#bool
+  w ok,',',t,'\n'
+\end{verbatim}
+\end{syntax}
+\begin{syntax}\footnotesize
+\begin{verbatim}
+null 3 7
+null,null,null,
+8,4
+abab
+false,prev
+\end{verbatim}
+\end{syntax}
+\hd{Input consumption}
+\begin{syntax}\footnotesize
+\begin{verbatim}
+-- P11
+main:
+  s t#[char,3],ok#bool
+  r t
+  w t,','
+  r t
+  w t,','
+  y ok
+  w ok,','
+  y ok
+  w ok,'\n'
+\end{verbatim}
+\end{syntax}
+Supply the four lines \kw{abcdef}, \kw{xy}, \kw{invalid} and
+\kw{YES}, followed by end of input. Expect \kw{abc,xy,yes or no? true,err}.
+The discarded suffix of the first line cannot satisfy the next read.
+\newpage\hd{Clipping and empty patterns}
+\begin{syntax}\footnotesize
+\begin{verbatim}
+-- P12
+main:
+  s t="abcde"#[char,5]
+  clobber t,-2,3,t
+  find t,"",3,p#int
+  find t,"",4,q#int
+  startsWith t,"",b#bool
+  w t,',',p,',',q,',',b,'\n'
+\end{verbatim}
+\end{syntax}
+Expect \kw{abc,3,-1,true}. The search at the one-past position
+succeeds for the empty pattern.
+\hd{Numeric boundaries}
+\begin{syntax}\footnotesize
+\begin{verbatim}
+-- P13
+main:
+  s x=-2.75#float
+  toInt x,n#int
+  j 4,4,k1#int
+  j 5,4,k2#int
+  c 300,-5,0,p#int
+  w n,',',floor(x),',',ceil(x),',',k1,',',k2,',',p,'\n'
+\end{verbatim}
+\end{syntax}
+Expect \kw{-2,-3,-2,4,err,16711680}. Truncation toward zero and
+rounding toward negative infinity differ for the first two results.
+\hd{File and decoder failures}
+\begin{syntax}\footnotesize
+\begin{verbatim}
+-- P14
+main:
+  s t#[char,2],pixels#[[int,2],2],ok#bool
+  writeFile "sample.txt","abcd",ok
+  w ok,','
+  readFile "sample.txt",t,ok
+  w ok,',',t,','
+  readImage "sample.txt",pixels,ok
+  w ok,',',pixels.len,'\n'
+\end{verbatim}
+\end{syntax}
+On a writable filesystem expect \kw{true,true,ab,false,0}. The
+four-byte file is valid text and has no supported image encoding.
+\newpage\hd{Inactive listener}
+\begin{syntax}\footnotesize
+\begin{verbatim}
+-- P15
+main:
+  s target="old"#[char,8],ok#bool
+  httpsGet 0,target,ok
+  w ok,',',target.len,','
+  callerInGroup "unused",ok
+  w ok,','
+  httpsReply 200,"",ok
+  httpsClose
+  w ok,'\n'
+\end{verbatim}
+\end{syntax}
+Expect \kw{err,0,err,false}. This case requires no network connection,
+listener registration or remote identity.
+
+
+\hd{Multiple substitutions and quoted tokens}
+\begin{syntax}\footnotesize
+\begin{verbatim}
+-- P16
+main:
+  map w '~',~,~ (1,2,3)
+  w '\n'
+\end{verbatim}
+\end{syntax}
+Expect \verb|~11~22~33|. Each expansion preserves the character
+literal and substitutes both unquoted positions.
+\hd{Opposite ends of an odd slice}
+\begin{syntax}\footnotesize
+\begin{verbatim}
+-- P17
+main:
+  s v=(1,2,3,4,5)#[int,5]
+  foreachpair left,right in v[1..4]:
+    sXor left=right
+  foreach n in v:
+    w n
+  w '\n'
+\end{verbatim}
+\end{syntax}
+Expect \kw{14325}. The middle element and both excluded endpoints
+retain their original values.
+\hd{Forwarding a place and supplying a temporary}
+\begin{syntax}\footnotesize
+\begin{verbatim}
+-- P18
+increment n::int:
+  s n++
+  w n,','
+forward n::int:
+  increment n
+main:
+  s n=5#int
+  forward n
+  increment n+1
+  w n,'\n'
+\end{verbatim}
+\end{syntax}
+Expect \kw{6,8,6}. The second increment affects temporary storage.
+\newpage\subsection{Running the examples}
+The companion \verb|check_spec.py| reads the marked examples directly
+from the adjacent LaTeX source. Run it with Python 3 on Windows in
+a directory containing the compiler, or pass the compiler path as
+the first argument.
+\begin{verbatim}
+python check_spec.py .\haltron.exe
+\end{verbatim}
+Each case uses a fresh working directory. A positive case requires
+successful translation, normal exit, no standard error and the
+specified output after CRLF normalization. A negative case requires
+the expected diagnostic category and no executable. The runner uses
+message fragments to identify categories in the reference compiler.
+These fragments do not prescribe diagnostic wording for other
+implementations. The runner does not create a window, submit a print
+job, exhaust memory or contact an external server.
+
+\subsection{Required diagnostics}
+\begin{center}
+\begin{tabular}{@{}lp{.54\linewidth}@{}}
+\toprule Fragment & Violated constraint\\\midrule
+\verb|s n=1| & No prior binding or declared type for a new local.\\
+\verb|w min(3)| & The numeric function requires two operands.\\
+\verb|w twice(~,~)| & An application has multiple result slots.\\
+\verb|foreach v in a at v:| & Element and index bindings coincide.\\
+\verb|s b=a[1..3]#T| & A slice is used outside a traversal.\\
+\bottomrule
+\end{tabular}
+\end{center}
+\subsection{Reference tool invocations}
+\begin{verbatim}
+haltron.exe app.halt
+haltron.exe app.halt cost
+haltron.exe app.test.halt
+haltron.exe app.test.halt coverage
+\end{verbatim}
+The respective products are an application, an HTML cost report, a test
+executable and an instrumented test executable. Running the last product
+writes the coverage report.
+\clause{Terminology (informative)}
+\begin{entries}
+\item[activation] Execution of a subroutine from admission of a call until return.
+\item[bound] Finite upper limit on the number of iterations or admitted calls.
+\item[capacity] Maximum number of elements representable in a particular array object.
+\item[constraint] Requirement on a program that is checked during translation.
+\item[diagnostic] Message identifying a violation detected by the translator.
+\item[effective argument] Object or value supplied for a formal parameter.
+\item[implementation-defined] Chosen by the implementation and documented by it.
+\item[length] Number of elements in the active prefix of an array.
+\item[object] Region of abstract storage holding a value of a specified type.
+\item[place] Expression designating an object, an element or a field.
+\item[translation unit] Root source and the closure of its include directives.
+\item[unspecified] Permitted choice among alternatives without a documentation requirement.
+\end{entries}
+\end{document}

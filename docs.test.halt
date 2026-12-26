@@ -34,7 +34,7 @@ markdown:
   a page.out="</ul>\n" "list ends"
 renderPages:
   s site#site,compiler#[[char,1000],20000],readme#[[char,1000],2000],at#int
-  s site.preview=true,site.failed=false,site.pages=(("index","Home"),("words","Words"),("errors","Errors"))
+  s site.preview=true,site.failed=false,site.pages=(("index","Home"),("words","Language Reference"))
   readLines site,"haltron.halt",compiler
   readLines site,"README.md",readme
   a site.failed=false "read documentation sources"
@@ -43,6 +43,8 @@ renderPages:
   makeHome site,readme
   find site.out,"<title>Home - Haltron</title>",0,at
   a at>=0 "home page title"
+  find site.out,"href='haltron.pdf' download='haltron.pdf'",0,at
+  a at>=0 "home PDF download"
   find site.out,"</main>\n</body>\n</html>",0,at
   a at>=0 "closed page"
   makeWords site,compiler
@@ -54,8 +56,7 @@ renderPages:
   a at>=0 "foreach link"
   find site.out,"id='project3D'",0,at
   a at>=0 "graphics helper"
-  makeErrors site,compiler
-  find site.out,"unknown numeric function",0,at
-  a at>=0 "numeric errors"
-  find site.out,"<i>…</i>",0,at
-  a at>=0 "error placeholders"
+  find site.out,"href='haltron.pdf' download='haltron.pdf'",0,at
+  a at>=0 "reference PDF download"
+  find site.out,"errors.html",0,at
+  a at<0 "obsolete page link"
