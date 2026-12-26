@@ -2,6 +2,11 @@ docs/
 *.cost.html
 *.coverage.txt
 *.exe
+/haltron
+/haltron.test
+/docs.test
+/haltron.coverage
+/docs.coverage
 
 # Generated language definition
 *.pdf

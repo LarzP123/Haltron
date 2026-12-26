@@ -394,7 +394,36 @@ The mapper receives the three vertices and their screen weights at the pixel cen
 
 ## Use it
 
-Haltron runs on 64 bit Windows and makes programs for it. Download [haltron.exe](https://github.com/LarzP123/HaltTron/releases/latest/download/haltron.exe) and put it in the same folder as your code. There's nothing else to install. This builds `hello.exe`, or shows what's wrong and on which line:
+Haltron targets x86-64 Windows and Linux. Use the compiler for your host.
+
+### Linux
+
+Download [haltron](https://github.com/LarzP123/HaltTron/releases/latest/download/haltron) for x86-64 Linux with glibc. Make it executable once.
+
+```sh
+chmod +x haltron
+./haltron hello.halt
+./hello
+```
+
+The compiler writes ELF executables directly. A Linux executable uses the source filename without the `.halt` suffix. Run `./haltron haltron.halt` to rebuild the compiler in place. The running compiler keeps its original executable until the new one is ready.
+
+### Cross-compilation
+
+Both compilers build from the same [haltron.halt](haltron.halt). Omit the target to build for the current host. To build for the other platform, run the corresponding command.
+
+```sh
+./haltron.exe hello.halt linux
+./haltron hello.halt windows
+```
+
+When transferring an ELF file from Windows, run `chmod +x hello` on Linux. The Windows target produces `hello.exe`. The same targets work for the compiler source and test programs.
+
+Linux programs load shared libraries according to the commands they use. Graphics use X11, dialogs use GTK 3, image decoding uses GdkPixbuf and ordinary HTTP requests use libcurl. Windows identity and HTTP.sys are unavailable on Linux. `windowsAccount` returns empty text, group checks return `err`, and `authRequest` returns `err` without sending credentials. The listener cannot start. Linux executes independent work serially.
+
+### Windows
+
+Download [haltron.exe](https://github.com/LarzP123/HaltTron/releases/latest/download/haltron.exe) and put it in the same folder as your code. There's nothing else to install. This builds `hello.exe`, or shows what's wrong and on which line:
 
 ```sh
 ./haltron.exe hello.halt
@@ -414,7 +443,7 @@ Then run it. Anything after its name goes to `main`:
 
 It has the worst case of every subroutine with constants, like `O(5 × rows × columns)` using the names in your code, the bound of each variable, and the max ops, runs and share of each line, colored by share. Every loop and self-call has a limit, so every bound is a hard limit. [Report for the compiler](https://larzp123.github.io/Haltron/cost.html).
 
-The compiler is written in Haltron and compiles itself. It writes the machine code into an exe, and leaves out every check it can prove isn't needed: for `null` and `err`, for positions outside an array, for growing one, and for a call limit that can't be reached. The lines of a short subroutine go straight into the ones that call it, what stays the same in a loop is worked out once before it, and simple loops do four turns at once.
+The compiler is written in Haltron and compiles itself. It generates x86-64 machine code and leaves out every check it can prove isn't needed: for `null` and `err`, for positions outside an array, for growing one, and for a call limit that can't be reached. The lines of a short subroutine go straight into the ones that call it, what stays the same in a loop is worked out once before it, and simple loops do four turns at once.
 
 Calls right after each other run at the same time on different cores if none of them uses something another one changes, and if they're long enough to be worth it:
 
@@ -470,7 +499,7 @@ Coverage also tracks each type and each of its fields. If a test reads or writes
 
 Run `./haltron.exe docs.test.halt` and `./docs.test.exe` from the repository root to test documentation rendering without overwriting pages. CI runs both suites and uploads both coverage reports.
 
-The compiler's own tests are in [haltron.test.halt](haltron.test.halt). On every pull request, GitHub builds the compiler with the last release, runs them, and sends their coverage to [Codecov](https://app.codecov.io/gh/LarzP123/HaltTron). Its [browser extension](https://docs.codecov.com/docs/the-codecov-browser-extension) shows tested lines in green and the rest in red on GitHub. After a merge it does that again and releases the new `haltron.exe`.
+The compiler's own tests are in [haltron.test.halt](haltron.test.halt). On every pull request, GitHub builds the compiler with the last release, runs them, and sends their coverage to [Codecov](https://app.codecov.io/gh/LarzP123/HaltTron). Its [browser extension](https://docs.codecov.com/docs/the-codecov-browser-extension) shows tested lines in green and the rest in red on GitHub. After a merge it does that again and releases the Windows and Linux executables.
 
 ## Docs
 

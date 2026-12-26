@@ -1,10 +1,10 @@
-# On every pull request and every merge to main, the last released Haltron builds the new one. The new one builds itself
+# On every branch push and pull request, the last released Haltron builds the new one. The new one builds itself
 # again and runs its tests. After a merge it also makes the docs and its own cost report, and gets released.
 name: Build
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -15,54 +15,152 @@ env:
 
 jobs:
   test:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: haltron.exe
+            ext: .exe
+            artifact: haltron
+          - os: ubuntu-24.04
+            asset: haltron
+            ext: ''
+            artifact: haltron-linux
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
       id-token: write
+    env:
+      EXT: ${{ matrix.ext }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
-      # if Haltron finds a mistake it makes no exe, so the next line fails
-      - run: |
-          gh release download --pattern haltron.exe --output old.exe
-          ./old.exe haltron.halt
-          mv haltron.exe new.exe
-          ./new.exe haltron.halt
-      - run: |
-          ./haltron.exe haltron.test.halt
-          ./haltron.test.exe
-      - name: Test documentation generator
+      - name: Install optional Linux runtime libraries for tests
+        if: runner.os == 'Linux'
         run: |
-          ./haltron.exe docs.test.halt
-          ./docs.test.exe
-      # Codecov shows which lines the tests run
-      - run: |
-          ./haltron.exe haltron.test.halt coverage
-          ./haltron.coverage.exe
-      - name: Measure documentation generator coverage
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-0t64 libcurl4t64 libx11-6 libgdk-pixbuf-2.0-0 xvfb xauth
+      - name: Bootstrap from the previous release and verify self-compilation
         run: |
-          ./haltron.exe docs.test.halt coverage
-          ./docs.coverage.exe
-      # Codecov never finishes with commit IDs of 64 characters, so it gets the first 40
-      - id: short
+          tag=$(gh release view --json tagName --jq .tagName)
+          # Until the first dual-platform release, use the one-time seed for both hosts.
+          assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          if ! grep -Fxq haltron <<<"$assets"; then tag=native-bootstrap; fi
+          gh release download "$tag" --pattern ${{ matrix.asset }} --output "old$EXT"
+          chmod +x "old$EXT"
+          "./old$EXT" haltron.halt
+          mv "haltron$EXT" "first$EXT"
+          "./first$EXT" haltron.halt
+          cmp "first$EXT" "haltron$EXT"
+      - name: Test compiler and documentation generator
         run: |
-          $commit = "${{ github.event.pull_request.head.sha || github.sha }}"
-          "commit=" + $commit.Substring(0, 40) >> $env:GITHUB_OUTPUT
+          for unit in haltron docs; do
+            "./haltron$EXT" "$unit.test.halt"
+            "./$unit.test$EXT"
+            "./haltron$EXT" "$unit.test.halt" coverage
+            "./$unit.coverage$EXT"
+            test -s "$unit.coverage.txt"
+          done
+      - name: Check executable examples and diagnostics
+        run: |
+          set -eu
+          compiler="$PWD/haltron$EXT"
+          spec="$PWD/haltron.tex"
+          cases=$(mktemp -d)
+          cd "$cases"
+          mkdir lib
+          awk '
+            { sub(/\r$/, "") }
+            /^-- [PD][0-9]+([ :]|$)/ { split($2, id, ":"); file=id[1] ".halt" }
+            /^-- lib\/numbers.halt/ { file="lib/numbers.halt" }
+            /^\\end{verbatim}/ { file="" }
+            file != "" { print > file }
+          ' "$spec"
+          check() {
+            "$compiler" "$1.halt"
+            printf '%b' "$2" > expected
+            printf '%b' "$3" | "./$1$EXT" > actual 2> errors
+            test ! -s errors
+            sed 's/\r$//' actual > normalized
+            diff -u expected normalized
+          }
+          check P1 '12\n' ''
+          check P2 '4 2\n1,2\n2,2\n2 2\n23 3\n0,2\n' ''
+          check P3 '0' ''
+          check P4 '2,2\n22,3\n3,3\n' ''
+          check P5 '24\n' ''
+          check P6 '6' ''
+          check P7 '4' ''
+          check P8 '5,8,4\n' ''
+          check P9 '120\n' ''
+          check P10 'null 3 7\nnull,null,null,\n8,4\nabab\nfalse,prev\n' ''
+          check P11 'abc,xy,yes or no? true,err\n' 'abcdef\r\nxy\r\ninvalid\r\nYES\r\n'
+          check P12 'abc,3,-1,true\n' ''
+          check P13 '-2,-3,-2,4,err,16711680\n' ''
+          check P14 'true,true,ab,false,0\n' ''
+          check P15 'err,0,err,false\n' ''
+          check P16 '~11~22~33\n' ''
+          check P17 '14325\n' ''
+          check P18 '6,8,6\n' ''
+          reject() {
+            "$compiler" "$1.halt" > diagnostic 2>&1
+            test ! -e "$1$EXT"
+            grep -Fq "$2" diagnostic
+          }
+          reject D1 'already made'
+          reject D2 'contains itself'
+          reject D3 'needs a limit'
+          reject D4 "isn't an output"
+          reject D5 'never made'
+          reject D6 'needs numbers'
+          echo "24 specification checks passed"
+      - name: Check Linux graphics and image decoding
+        if: runner.os == 'Linux'
+        run: |
+          printf 'BM\x3e\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\2\0\0\0\1\0\0\0\1\0\x18\0' > tile.bmp
+          head -c 24 /dev/zero >> tile.bmp
+          printf '\0\0\xff\0\xff\0\0\0' >> tile.bmp
+          cat > window.halt <<'HALT'
+          main:
+            s p#[[int,2],1],ok#bool,x,y#int
+            readImage "tile.bmp",p,ok
+            g "Test",2,1
+            d p
+            h "space",ok
+            m x,y,ok
+            z 20
+            w p[0][0],',',p[0][1]
+          HALT
+          ./haltron window.halt
+          xvfb-run -a ./window > result
+          test "$(cat result)" = "16711680,65280"
+      - name: Identify coverage commit
+        if: runner.os == 'Windows'
+        id: short
+        run: |
+          commit="${{ github.event.pull_request.head.sha || github.sha }}"
+          echo "commit=${commit:0:40}" >> "$GITHUB_OUTPUT"
       - uses: codecov/codecov-action@v7
+        if: runner.os == 'Windows'
         with:
           files: haltron.coverage.txt,docs.coverage.txt
           fail_ci_if_error: true
           disable_search: true
           override_commit: ${{ steps.short.outputs.commit }}
-          # GitHub can't sign in for a pull request from someone's copy of the repo. Codecov takes those without it
           use_oidc: ${{ !github.event.pull_request.head.repo.fork }}
       - uses: actions/upload-artifact@v7
         with:
-          name: haltron
-          path: haltron.exe
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
 
   release:
     needs: test
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -76,6 +174,9 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: haltron
+      - uses: actions/download-artifact@v8
+        with:
+          name: haltron-linux
       - name: Build language definition PDF
         shell: pwsh
         run: |
@@ -112,4 +213,4 @@ jobs:
       - run: |
           $last = gh release view --json tagName --jq .tagName
           $next = 1 + ($last -replace "\D")
-          gh release create $next haltron.exe (Join-Path $env:RUNNER_TEMP "haltron-tex/haltron.pdf") --title $next --target ${{ github.sha }} --generate-notes --latest
+          gh release create $next haltron.exe haltron (Join-Path $env:RUNNER_TEMP "haltron-tex/haltron.pdf") --title $next --target ${{ github.sha }} --generate-notes --latest

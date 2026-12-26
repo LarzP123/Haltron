@@ -1489,10 +1489,19 @@ succeed. A printed zero does not expose its original sign.
 \subsection{Files and devices}
 \begin{syntax}
 \begin{verbatim}
+linuxHost >B            writeProgram T,T,>B
 readFile T,>T,>B        writeFile T,T,>B        selectPath T,>T
 readImage T,>P,>B       print T,>B              print P,>B
 \end{verbatim}
 \end{syntax}
+\req \kw{linuxHost} returns true for a Linux executable and false for
+a Windows executable. Cross-compilation selects the target of the
+generated program independently of the host running the compiler.
+\req \kw{writeProgram} writes a program image and reports success.
+On Windows its behavior is that of \kw{writeFile}. On Linux it writes
+a temporary file beside the destination and renames the completed
+image into place with executable permissions. A failed write shall
+not replace the previously installed executable.
 \req \kw{readFile} reads text with CRLF normalization. \kw{writeFile}
 replaces the named file's contents. The final argument indicates success.
 The path is interpreted by the execution environment, independently
@@ -2137,6 +2146,52 @@ Simultaneously addressable variables & 5\,000\\
 \bottomrule
 \end{tabular}
 \end{center}
+\newpage
+\subsection{Linux x86-64 execution profile}
+\req The Linux profile uses the same source grammar, object model,
+integer and character representations, binary32 storage, evaluation
+rules and exceptional values as the Windows profile. External bytes
+use the character permutation above. A UTF-8 sequence can occupy
+several character positions. No Unicode normalization is performed.
+\req The compiler produces an ELF64 application for the x86-64 Linux
+ABI. Execution requires the corresponding host libraries. A failure
+to link or launch supplies no entry invocation. The runtime reserves
+a separate 16 MiB stack at entry. The checked
+activation guard and the effects of a skipped call apply as on Windows.
+Independent work may be performed serially.
+\req Command-line words are the byte strings supplied by the process
+launcher after removal of the executable name. A slash separates
+path components. Component matching observes host case sensitivity.
+A file descriptor redirected to a pipe provides the same stream
+terminators and capacity handling as a redirected file.
+\req The Linux math library supplies the real functions with the
+same argument promotion and result conversion as the Windows profile.
+The last bit can differ between host libraries. Decimal output uses
+the C locale. A delay uses a relative host wait. Interruptions may
+extend the elapsed duration.
+\req Graphics require a usable X11 display. Window key state is
+sampled while the window has focus. Save and print operations require
+an available graphical environment. Failure to open a dialog yields
+empty text for path selection and false for printing. Image formats
+are those recognized by the installed GdkPixbuf loaders. The orientation,
+capacity and transparent-pixel rules are unchanged.
+\req An ordinary HTTP exchange uses the host certificate trust store
+for HTTPS. The Linux profile does not expose Windows access tokens
+or HTTP.sys. The following results are required in their absence.
+No authenticated operation shall silently issue an anonymous request.
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Operation & Result\\\midrule
+\kw{windowsAccount} & Empty text\\
+\kw{inGroup}, \kw{callerInGroup} & \kw{err}\\
+\kw{authRequest} & Empty response and \kw{err} status\\
+\kw{httpsListen}, \kw{httpsReply} & False\\
+\kw{httpsGet} & Empty target and \kw{err}\\
+\kw{httpsClose} & Remain closed\\
+\bottomrule
+\end{tabular}
+\end{center}
 \clause{Behavioral requirements (normative)}\label{contract}
 \subsection{Interpretation of requirements}
 \req A paragraph introduced by \emph{Example} or \emph{Note} is
@@ -2147,8 +2202,8 @@ or table specifying a result constrains that result even in the absence
 of the word \emph{shall}.
 \req A portable program satisfies the grammar, the accompanying
 constraints, and the stated conditions for portability. The reference
-profile additionally specifies behavior of the supplied Windows
-environment. A reference-profile observation does not by itself
+profile specifies host-dependent behavior. The Linux profile overrides
+Windows-specific requirements where stated. A reference-profile observation does not by itself
 establish a requirement on another host.
 \req A conforming implementation shall preserve the observable behavior
 specified for each accepted portable program within its documented
@@ -2292,7 +2347,7 @@ in each selected branch occurs after the recursive call returns.
 \newpage\subsection{Executable boundary cases}
 Compare the following programs in separate working directories.
 Outputs below use a logical line feed for each displayed line ending.
-The identifiers in comments identify cases in the companion runner.
+The identifiers in comments identify cases in the build workflow.
 \hd{Re-entry and aliasing}
 \begin{syntax}\footnotesize
 \begin{verbatim}
@@ -2460,14 +2515,16 @@ main:
 \end{syntax}
 Expect \kw{6,8,6}. The second increment affects temporary storage.
 \newpage\subsection{Running the examples}
-The companion \verb|check_spec.py| reads the marked examples directly
-from the adjacent LaTeX source. Run it with Python 3 on Windows in
-a directory containing the compiler, or pass the compiler path as
-the first argument.
+The build workflow extracts the marked examples from the LaTeX
+source on Windows and Linux. It uses a fresh directory for the suite
+and compiles each program to a distinct executable. The two invocations
+below show the native self-compilation step on each platform.
 \begin{verbatim}
-python check_spec.py .\haltron.exe
+./haltron.exe haltron.halt
+./haltron haltron.halt
 \end{verbatim}
-Each case uses a fresh working directory. A positive case requires
+Each host compares successive generations byte for byte.
+A positive case requires
 successful translation, normal exit, no standard error and the
 specified output after CRLF normalization. A negative case requires
 the expected diagnostic category and no executable. The runner uses
