@@ -76,9 +76,27 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: haltron
+      - name: Build language definition PDF
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'haltron-tex'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $zip = Join-Path $dir 'tectonic.zip'
+          $url = 'https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-pc-windows-msvc.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'f61ce51f0b0ade1015b7de7ef368541c5424e9756ecbd0d7af97d6d48030845f') {
+            throw 'Tectonic archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+          & (Join-Path $dir 'tectonic.exe') --untrusted --outdir $dir haltron.tex
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path (Join-Path $dir 'haltron.pdf'))) {
+            throw 'Language definition build failed'
+          }
       - run: ./haltron.exe docs.halt
       - run: |
           mkdir docs
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'haltron-tex/haltron.pdf') -Destination docs/haltron.pdf -ErrorAction Stop
           ./docs.exe | Tee-Object log.txt
           if (-not (Select-String "^made" log.txt)) { exit 1 }
       # cost report for the compiler
@@ -94,4 +112,4 @@ jobs:
       - run: |
           $last = gh release view --json tagName --jq .tagName
           $next = 1 + ($last -replace "\D")
-          gh release create $next haltron.exe --title $next --target ${{ github.sha }} --generate-notes --latest
+          gh release create $next haltron.exe (Join-Path $env:RUNNER_TEMP "haltron-tex/haltron.pdf") --title $next --target ${{ github.sha }} --generate-notes --latest

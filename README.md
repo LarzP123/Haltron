@@ -158,7 +158,7 @@ main:
   w place,'\n'               -- 2
 ```
 
-The [docs](https://larzp123.github.io/HaltTron/words.html) list every word.
+The [docs](https://larzp123.github.io/Haltron/words.html) list every word.
 
 ## Windows sign-in
 
@@ -412,7 +412,7 @@ Then run it. Anything after its name goes to `main`:
 ./haltron.exe hello.halt cost
 ```
 
-It has the worst case of every subroutine with constants, like `O(5 × rows × columns)` using the names in your code, the bound of each variable, and the max ops, runs and share of each line, colored by share. Every loop and self-call has a limit, so every bound is a hard limit. [Report for the compiler](https://larzp123.github.io/HaltTron/cost.html).
+It has the worst case of every subroutine with constants, like `O(5 × rows × columns)` using the names in your code, the bound of each variable, and the max ops, runs and share of each line, colored by share. Every loop and self-call has a limit, so every bound is a hard limit. [Report for the compiler](https://larzp123.github.io/Haltron/cost.html).
 
 The compiler is written in Haltron and compiles itself. It writes the machine code into an exe, and leaves out every check it can prove isn't needed: for `null` and `err`, for positions outside an array, for growing one, and for a call limit that can't be reached. The lines of a short subroutine go straight into the ones that call it, what stays the same in a loop is worked out once before it, and simple loops do four turns at once.
 
@@ -474,10 +474,11 @@ The compiler's own tests are in [haltron.test.halt](haltron.test.halt). On every
 
 ## Docs
 
-[Read the docs](https://larzp123.github.io/HaltTron/). GitHub makes them again from the compiler's code on every merge. To make them yourself:
+[Read the docs](https://larzp123.github.io/Haltron/). The site includes this README, the [Language Reference](https://larzp123.github.io/Haltron/words.html) and the [language specification (PDF)](https://larzp123.github.io/Haltron/haltron.pdf). Build locally with Tectonic installed.
 
 ```sh
 mkdir docs
+tectonic --untrusted --outdir docs haltron.tex
 ./haltron.exe docs.halt
 ./docs.exe
 ./haltron.exe haltron.halt cost

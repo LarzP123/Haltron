@@ -2,3 +2,10 @@ docs/
 *.cost.html
 *.coverage.txt
 *.exe
+
+# Generated language definition
+*.pdf
+/haltron.aux
+/haltron.log
+/haltron.out
+/haltron.toc

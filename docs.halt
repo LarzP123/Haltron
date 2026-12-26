@@ -1,5 +1,5 @@
 -- Makes the docs for the Haltron language, as web pages in the docs folder.
--- Words, commands, errors and limits come from the compiler's code, in haltron.halt.
+-- Words, commands and limits come from the compiler's code, in haltron.halt.
 -- The home page comes from README.md.
 -- use: docs      (from the folder with haltron.halt in it)
 word:  --| a word or command that's part of the language
@@ -208,6 +208,7 @@ startPage site::site,file::[char]:  --| starts a page: everything above its own 
     concat site.out,">"
     concat site.out,page.title
     concat site.out,"</a>\n"
+  concat site.out,"<a href='haltron.pdf' download='haltron.pdf'>Download Specification (PDF)</a>\n"
 startMain site::site:  --| ends the links on the left, and starts the page's own text
   concat site.out,"</nav>\n<main>\n"
 endPage site::site,file::[char]:  --| ends a page and writes its file
@@ -357,44 +358,16 @@ addLimits site::site,lines::[[char,1000]]:
         addCell site,number,"td"
         concat site.out,"</tr>\n"
   concat site.out,"</tbody></table>\n"
-makeErrors site::site,lines::[[char,1000]]:  --| makes the page with every error message
-  s messages#[[char,1000],500],starts=("fail state,\"","failWith state,\"","failBoth state,\"","failType state,\"")#[[char,30],4],text#[char,1000],at,end#int,skip,known#bool
-  startPage site,"errors"
-  startMain site
-  concat site.out,"<h1>Error messages</h1>\n<p><i>…</i> denotes a value or identifier supplied by the compiler.</p>\n<ul>\n"
-  foreach line in lines:
-    s at=-1
-    foreach start in starts:
-      find:at<0 line,start,0,at
-    i at>=0 find line,"\"",at,at
-      findQuoteEnd line,at,end
-      clobber line,at+1,end,text
-      s known=false
-      foreach message in messages:
-        s:message=text known=true
-      i known=false s messages[messages.len]=text,skip=false
-        concat site.out,"<li>"
-        foreach letter in text:
-          i skip=false&letter='\\' s skip=true
-          e i skip=false&(letter='%'|letter='$') concat site.out,"<i>…</i>"
-          e addLetter site,letter
-            s skip=false
-        concat site.out,"</li>\n"
-  concat site.out,"</ul>\n"
-  endPage site,"errors"
-  i messages.len=0 w "found no error messages in the compiler\n"
-    s site.failed=true
 main:
   s site#site,compiler#[[char,1000],20000],readme#[[char,1000],2000]
   s site.failed=false
-  s site.pages=(("index","Home"),("words","Language reference"),("errors","Error messages"))
+  s site.pages=(("index","Home"),("words","Language Reference"))
   readLines site,"haltron.halt",compiler
   readLines site,"README.md",readme
   HALT:site.failed
   readWords site,compiler
   makeHome site,readme
   makeWords site,compiler
-  makeErrors site,compiler
   i site.words.len=0 w "found no words in the compiler\n"
     s site.failed=true
   i site.failed w "the docs aren't finished\n"
