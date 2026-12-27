@@ -119,7 +119,8 @@ Most commands are one lowercase letter. They only count at the start of a line o
 | `concat name,"!"` | Appends text or a character. |
 | `clobber name,0,3,start` | Copies the half-open range [0, 3) into `start`. |
 | `startsWith` `find` | Tests a prefix or locates a substring. |
-| `selectPath "a.txt",file` | Opens the Windows Save As dialog and returns the selected path. |
+| `openPath file` | Selects an existing file using the system Open dialog. |
+| `selectPath "a.txt",file` | Opens the system Save As dialog and returns the selected path. |
 | `print page,ok` | Prints text or a pixel buffer using the Windows print dialog. |
 | `windowsAccount account` | Returns the current Windows account. |
 | `inGroup group,member` | Checks token membership by group name or SID. |
@@ -159,6 +160,22 @@ main:
 ```
 
 The [docs](https://larzp123.github.io/Haltron/words.html) list every word.
+
+## Local HTTP and window input
+
+Run the server example without arguments to serve plain text at http://127.0.0.1:8080/. The local listener has no identity or group privileges.
+
+```halt
+main:
+  s target#[char,512]
+  localListen 8080,ok#bool
+  HALT:ok!=true
+  localGet target,ready#bool
+  localReply:ready 200,"Hello",ok
+  localClose
+```
+
+After opening a window, use the pointer command with two integer outputs and a Boolean to read the pixel position and left button. Outside the image the coordinates are both -1. Use m for relative mouse look and k to read typed characters. See example/ui.halt for buttons and text entry.
 
 ## Identity and authenticated HTTPS
 
