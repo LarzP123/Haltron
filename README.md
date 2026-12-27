@@ -160,7 +160,7 @@ main:
 
 The [docs](https://larzp123.github.io/Haltron/words.html) list every word.
 
-## Windows sign-in
+## Identity and authenticated HTTPS
 
 `windowsAccount` writes the account running the program, or empty text if the name doesn't fit or can't be read. `inGroup` checks the current Windows access token. A group change can require a fresh sign-in. Use a qualified name like `"CONTOSO\\Readers"` or a numeric SID. Only `true` grants access. A missing or disabled SID gives `false` and a failed lookup or check gives `err`.
 
@@ -183,7 +183,23 @@ main:
 
 ### Checking a remote caller
 
-A standalone program can use Windows HTTP.sys. The machine needs a trusted certificate bound to the HTTPS port and permission for the program's account to register the exact URL prefix. For Kerberos, the DNS name and HTTP service principal must match the server's Windows identity. The commands don't change those settings.
+On Windows a standalone program uses HTTP.sys. The machine needs a trusted certificate bound to the HTTPS port and permission for the program's account to register the exact URL prefix. For Kerberos, the DNS name and HTTP service principal must match the server's Windows identity. The commands don't change those settings.
+
+On Linux the same commands use OpenSSL 3 and MIT Kerberos GSSAPI. Both `"kerberos"` and `"negotiate"` require a completed Kerberos exchange. The server never uses NTLM or accepts a username supplied in a header. The Linux listener accepts one HTTP/1.1 GET per TLS connection on the first local IPv4 address resolved for the explicit hostname.
+
+For `https://app.example.org:8443/`, configure a certificate for `app.example.org` and a keytab containing `HTTP/app.example.org` in the system's default Kerberos realm. Give the service account read access to the PEM chain, unencrypted PEM private key and keytab. Keep the key and keytab private to the service. Set these variables in the server's environment before launching it.
+
+```sh
+export HALTRON_TLS_CERT=/etc/haltron/fullchain.pem
+export HALTRON_TLS_KEY=/etc/haltron/privkey.pem
+export KRB5_KTNAME=FILE:/etc/haltron/http.keytab
+./haltron server.halt
+./server
+```
+
+If `KRB5_KTNAME` is omitted, MIT Kerberos uses the default keytab. Missing credentials, an unreadable certificate, a mismatched key or a failed bind makes `httpsListen` return `false`.
+
+On Linux, use a group name recognized by the host's Name Service Switch (NSS). For example, replace `"CONTOSO\\Readers"` below with `"readers@example.org"` if that is the name shown by `getent group`. For AD groups, configure the host's Kerberos principal mapping and an NSS provider such as SSSD. The mapped user must resolve through `getent passwd`. Failed lookups return `err`. Grant access only on `true`.
 
 This example handles up to ten requests or timeouts. `httpsGet` waits 0 to 60000 milliseconds per call. It returns `false` for a timeout or a request it answered itself, including a 401 sign-in challenge. It returns `err` on failure. Only `true` makes the caller available. The target includes the query string.
 
@@ -200,7 +216,7 @@ main:
   httpsClose
 ```
 
-`httpsListen` accepts the same two modes as the client. Use one listener and reply before reading again. `callerInGroup` checks the token Windows authenticated for this request. It gives `err` without a caller. `httpsReply` sends a status from 200 to 599 and up to 65536 characters of plain text. It releases the caller even on failure. `httpsClose` closes the listener and any outstanding request.
+`httpsListen` accepts the same two modes as the client. Use one listener and reply before reading again. `callerInGroup` checks the authenticated caller for this request. It gives `err` without a caller. `httpsReply` sends a status from 200 to 599 and up to 65536 characters of plain text. It releases the caller even on failure. `httpsClose` closes the listener and any outstanding request.
 
 ## Types
 
@@ -419,7 +435,7 @@ Both compilers build from the same [haltron.halt](haltron.halt). Omit the target
 
 When transferring an ELF file from Windows, run `chmod +x hello` on Linux. The Windows target produces `hello.exe`. The same targets work for the compiler source and test programs.
 
-Linux programs load shared libraries according to the commands they use. Graphics use X11, dialogs use GTK 3, image decoding uses GdkPixbuf and ordinary HTTP requests use libcurl. Windows identity and HTTP.sys are unavailable on Linux. `windowsAccount` returns empty text, group checks return `err`, and `authRequest` returns `err` without sending credentials. The listener cannot start. Linux executes independent work serially.
+Linux programs load shared libraries according to the commands they use. Graphics use X11, dialogs use GTK 3, image decoding uses GdkPixbuf and ordinary HTTP requests use libcurl. The HTTPS listener uses OpenSSL 3 and MIT Kerberos. `windowsAccount` returns empty text, the local Windows group check returns `err`, and `authRequest` returns `err` without sending credentials. Linux executes independent work serially.
 
 ### Windows
 

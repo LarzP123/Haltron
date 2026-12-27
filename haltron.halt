@@ -507,7 +507,7 @@ compiler:  --| everything the compiler knows
   isNear::bool  --| true if a jump can be too far for one byte
   bytes::[int,256]  --| the char that's saved as each byte
   addedAny::bool  --| true if a routine was added, so there could be more to add
-  imports::[import,160,together]
+  imports::[import,256,together]
   info::[char,20000]  --| the program's name and version
   moves::[char,4000000]  --| which places have an address in them
   file::[char,40000000]  --| the whole .exe file, or the page with the costs
@@ -2733,23 +2733,154 @@ linuxLibraries state::compiler:
   words state,"cancelTitle","Cancel"
   words state,"beginSignal","begin-print"
   words state,"drawSignal","draw-page"
+  addFrom state,"libssl.so.3","TLS_server_method,SSL_CTX_get0_certificate,SSL_CTX_new,SSL_CTX_ctrl,SSL_CTX_free,SSL_CTX_use_certificate_chain_file,SSL_CTX_use_PrivateKey_file,SSL_CTX_check_private_key,SSL_CTX_set_default_passwd_cb,SSL_new,SSL_free,SSL_accept,SSL_set_fd,SSL_get_error,SSL_read,SSL_write,SSL_shutdown"
+  addFrom state,"libcrypto.so.3","X509_digest,X509_get_signature_info,OBJ_nid2sn,EVP_get_digestbyname,EVP_sha256,ERR_clear_error,EVP_DecodeBlock,EVP_EncodeBlock"
+  addFrom state,"libgssapi_krb5.so.2","gss_import_name,gss_acquire_cred,gss_release_name,gss_release_cred,gss_accept_sec_context,gss_delete_sec_context,gss_release_buffer,gss_oid_equal,gss_localname"
+  addFrom state,"libc.so.6","getenv,gethostbyname,strlen,strcpy,strncmp,strcasecmp,strncasecmp,strstr,strspn,socket,bind,listen,accept4,setsockopt,signal,getpwnam,getgrnam,getgrouplist,memchr,explicit_bzero"
+  space state,"tlsPhase,tlsUsed",4
+  space state,"tlsCtx,tlsSession,tlsCred,tlsCaller,tlsContext,tlsMechanism,tlsService,tlsMinor,tlsDeadline,tlsTarget,tlsAuth,tlsListener,tlsSocket,tlsPrefixLen,tlsSignal,tlsSignalSet",8
+  space state,"tlsAddress,tlsInput,tlsOutput,tlsLocal,tlsOid,tlsPrincipalOid",16
+  space state,"tlsAuthority,tlsHost,tlsPath,tlsServiceName",1040
+  space state,"tlsHeaders,tlsChallenge,tlsEncoded,tlsDecoded",65544
+  space state,"tlsGroups",262144
+  space state,"tlsResponse",132096
+  words state,"tlsCertEnv","HALTRON_TLS_CERT"
+  words state,"tlsKeyEnv","HALTRON_TLS_KEY"
+  words state,"tlsHostChars","abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
+  words state,"tlsServiceFormat","HTTP/%s"
+  words state,"tlsVersion","HTTP/1.1"
+  words state,"tlsHostField","Host"
+  words state,"tlsAuthField","Authorization"
+  words state,"tlsCodingField","Transfer-Encoding"
+  words state,"tlsLengthField","Content-Length"
+  words state,"tlsScheme","Negotiate "
+  words state,"tlsBase64","ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+  words state,"tlsFieldChars","abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+  space state,"tlsBindings",64
+  space state,"tlsEndpoint",96
+  words state,"tlsLabel","tls-server-end-point:"
+  tlsWords state,"tlsLine","\n"
+  tlsWords state,"tlsBreak","\n\n"
+  tlsWords state,"tlsAsk","WWW-Authenticate: Negotiate\n"
+  tlsWords state,"tlsProof","WWW-Authenticate: Negotiate %s\n"
+  tlsWords state,"tlsFormat","HTTP/1.1 %d Reply\nConnection: close\nContent-Type: text/plain; charset=utf-8\nContent-Length: %d\n%s\n"
+  table state,"tlsKrb",used#bool
+  i used map addBytes state,state.data,~,1 (42,134,72,134,247,18,1,2,2,1)
+tlsWords state::compiler,name::[char],text::[char]:  --| protocol lines end in CRLF
+  s wire#[char,512]
+  foreach letter in text:
+    s:letter='\n' wire[wire.len]=state.bytes[13]
+    concat wire,letter
+  words state,name,wire
+linuxHttps state::compiler:
+  s yes#bool
+  -- tlsPhase is 0 idle, 1 handshaking, 2 reading headers or 3 awaiting a reply.
+  -- Require a concrete host and path. Bind the local address named in the URL.
+  routine state,"httpsListenCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+48]; mov [rax],0; cmp [tlsListener],0; jne near .end","mov rcx,[rbp+32]; call fileName; test rax,rax; je near .end; mov rdi,rax; call [strlen]; mov rdx,[rbp+32]; cmp eax,[rdx]; jne near .end; mov rdi,nameRoom; mov rsi,kerberosWord; call [strcmp]; test eax,eax; je near .url; mov rdi,nameRoom; mov rsi,negotiateWord; call [strcmp]; test eax,eax; jne near .end",".url: mov rcx,[rbp+16]; call fileName; test rax,rax; je near .end; mov rcx,[rbp+16]; cmp r8d,[rcx]; jne near .end; cmp r8d,10; jb near .end; cmp [rax],1886680168; jne near .end; cmp [rax+4],791624307; jne near .end; cmp byte [rax+r8-1],47; jne near .end","mov rdi,nameRoom; call [strlen]; mov rcx,[rbp+16]; cmp eax,[rcx]; jne near .end; mov rdi,nameRoom; add rdi,8; mov esi,47; call [strchr]; test rax,rax; je near .end; mov [rsp],rax; mov rsi,rax; mov rdi,tlsPath; call [strcpy]")
+    map assemble state,~ ("mov rdi,tlsPath; call [strlen]; mov [tlsPrefixLen],eax; mov rax,[rsp]; mov byte [rax],0; mov rdi,tlsAuthority; mov rsi,nameRoom; add rsi,8; call [strcpy]","mov rdi,tlsHost; mov rsi,tlsAuthority; call [strcpy]; mov rdi,tlsHost; mov esi,58; call [strchr]; mov edx,443; test rax,rax; je near .port","mov byte [rax],0; xor edx,edx; .digit: inc rax; movzx ecx,byte [rax]; test ecx,ecx; je near .port; sub ecx,48; cmp ecx,9; ja near .end; imul edx,edx,10; add edx,ecx; cmp edx,65535; ja near .end; jmp near .digit",".port: test edx,edx; je near .end; mov byte [tlsAddress+3],dl; shr edx,8; mov byte [tlsAddress+2],dl; mov byte [tlsAddress],2","mov rdi,tlsHost; mov rsi,tlsHostChars; call [strspn]; test eax,eax; je near .end; cmp eax,253; ja near .end; cmp byte [tlsHost+rax],0; jne near .end")
+    assemble state,"mov rdi,tlsHost; call [gethostbyname]; test rax,rax; je near .end; cmp [rax+20],4; jne near .end; mov rax,[rax+24]; mov rax,[rax]; test rax,rax; je near .end; mov eax,[rax]; test eax,eax; je near .end; mov [tlsAddress+4],eax"
+    -- The credentials and TLS context must both be ready before accepting connections.
+    map assemble state,~ ("call tlsAcquire; test eax,eax; je near .failed; call [TLS_server_method]; mov rdi,rax; call [SSL_CTX_new]; test rax,rax; je near .failed; mov qword [tlsCtx],rax","mov rdi,rax; mov esi,123; mov edx,771; xor ecx,ecx; call [SSL_CTX_ctrl]; cmp eax,1; jne near .failed","mov rdi,[tlsCtx]; mov rsi,tlsNoPassword; call [SSL_CTX_set_default_passwd_cb]","mov rdi,tlsCertEnv; call [getenv]; test rax,rax; je near .failed; mov rdi,[tlsCtx]; mov rsi,rax; call [SSL_CTX_use_certificate_chain_file]; cmp eax,1; jne near .failed","mov rdi,tlsKeyEnv; call [getenv]; test rax,rax; je near .failed; mov rdi,[tlsCtx]; mov rsi,rax; mov edx,1; call [SSL_CTX_use_PrivateKey_file]; cmp eax,1; jne near .failed; mov rdi,[tlsCtx]; call [SSL_CTX_check_private_key]; cmp eax,1; jne near .failed")
+    map assemble state,~ ("call tlsBindCertificate; test eax,eax; je near .failed; mov edi,2; mov esi,526337; xor edx,edx; call [socket]; test eax,eax; js near .failed; mov [rsp],eax; inc eax; mov [tlsListener],eax","mov edi,[rsp]; mov esi,1; mov edx,2; lea rcx,[rsp+8]; mov [rsp+8],1; mov r8d,4; call [setsockopt]","mov edi,[rsp]; mov rsi,tlsAddress; mov edx,16; call [bind]; test eax,eax; jne near .failed; mov edi,[rsp]; mov esi,16; call [listen]; test eax,eax; jne near .failed","mov edi,13; mov esi,1; call [signal]; cmp rax,-1; je near .failed; mov qword [tlsSignal],rax; mov [tlsSignalSet],1; mov rax,[rbp+48]; mov [rax],1; jmp near .end",".failed: call tlsStop; .end:")
+    leaveHost state
+  -- Never prompt for a private key password inside a Haltron command.
+  routine state,"tlsNoPassword",yes
+  i yes enterHost state
+    assemble state,"xor eax,eax"
+    leaveHost state
+  -- Acquire an acceptor credential for HTTP/host in the configured realm, never an arbitrary keytab entry.
+  routine state,"tlsAcquire",yes
+  i yes enterHost state
+    map assemble state,~ ("mov [tlsPrincipalOid],10; mov [tlsOid],9; mov rax,tlsKrb; mov qword [tlsPrincipalOid+8],rax; mov qword [tlsOid+8],rax","mov rdi,tlsServiceName; mov esi,1040; mov rdx,tlsServiceFormat; mov rcx,tlsHost; xor eax,eax; call [snprintf]; mov [rsp+24],rax; mov rax,tlsServiceName; mov [rsp+32],rax","mov rdi,tlsMinor; lea rsi,[rsp+24]; mov rdx,tlsPrincipalOid; mov rcx,tlsService; call [gss_import_name]; test eax,eax; jne near .bad","mov rdi,tlsMinor; mov rsi,[tlsService]; xor edx,edx; xor ecx,ecx; mov r8d,2; mov r9,tlsCred; mov qword [rsp],0; mov qword [rsp+8],0; call [gss_acquire_cred]; mov [rsp+16],eax","mov rdi,tlsMinor; mov rsi,tlsService; call [gss_release_name]; cmp [rsp+16],0; jne near .bad; mov eax,1; jmp near .end; .bad: xor eax,eax; .end:")
+    leaveHost state
+  -- Discard the pending request and release the listener.
+  routine state,"httpsCloseCommand",yes
+  i yes enterHost state
+    assemble state,"call tlsStop"
+    leaveHost state
+  -- The stored listener descriptor is biased by one so zero always means closed.
+  routine state,"tlsStop",yes
+  i yes enterHost state
+    map assemble state,~ ("call tlsDrop; cmp [tlsSignalSet],0; je near .socket; mov edi,13; mov rsi,[tlsSignal]; call [signal]; mov [tlsSignalSet],0; .socket: mov edi,[tlsListener]; test edi,edi; je near .context; dec edi; mov eax,3; syscall; mov [tlsListener],0",".context: mov rdi,[tlsCtx]; test rdi,rdi; je near .cred; call [SSL_CTX_free]; mov qword [tlsCtx],0",".cred: cmp qword [tlsCred],0; je near .end; mov rdi,tlsMinor; mov rsi,tlsCred; call [gss_release_cred]; mov qword [tlsCred],0; .end:")
+    leaveHost state
+  -- Every completion path invalidates the caller, GSS context and accepted socket.
+  routine state,"tlsDrop",yes
+  i yes enterHost state
+    map assemble state,~ ("cmp qword [tlsCaller],0; je near .context; mov rdi,tlsMinor; mov rsi,tlsCaller; call [gss_release_name]; mov qword [tlsCaller],0",".context: cmp qword [tlsContext],0; je near .output; mov rdi,tlsMinor; mov rsi,tlsContext; xor edx,edx; call [gss_delete_sec_context]; mov qword [tlsContext],0",".output: cmp qword [tlsOutput+8],0; je near .ssl; mov rdi,tlsMinor; mov rsi,tlsOutput; call [gss_release_buffer]; mov qword [tlsOutput+8],0; mov qword [tlsOutput],0",".ssl: mov rdi,[tlsSession]; test rdi,rdi; je near .end; call [SSL_free]; mov qword [tlsSession],0; mov edi,[tlsSocket]; mov eax,3; syscall; .end: mov [tlsPhase],0; mov byte [tlsChallenge],0; mov qword [tlsAuth],0; mov qword [tlsTarget],0")
+    -- Discard request and proof bytes after releasing their GSS and TLS owners.
+    map assemble state,~ ("mov rdi,tlsHeaders; mov esi,65544; call [explicit_bzero]","mov rdi,tlsDecoded; mov esi,65544; call [explicit_bzero]","mov rdi,tlsEncoded; mov esi,65544; call [explicit_bzero]","mov rdi,tlsChallenge; mov esi,65544; call [explicit_bzero]","mov rdi,tlsResponse; mov esi,132096; call [explicit_bzero]")
+    leaveHost state
+  -- Monotonic milliseconds. The timeout covers the whole handshake and request.
+  routine state,"tlsNow",yes
+  i yes enterHost state
+    assemble state,"mov edi,1; mov rsi,rsp; mov eax,228; syscall; mov rax,[rsp+8]; xor edx,edx; mov ecx,1000000; div rcx; mov rcx,[rsp]; imul rcx,rcx,1000; add rax,rcx"
+    leaveHost state
+  -- Wait for a readable or writable descriptor using the remaining time.
+  routine state,"tlsPoll",yes
+  i yes enterHost state
+    assemble state,"mov [rsp],edi; mov [rsp+4],esi; call tlsNow; mov rdx,[tlsDeadline]; sub rdx,rax; jns near .wait; xor edx,edx; .wait: mov rdi,rsp; mov esi,1; mov eax,7; syscall"
+    leaveHost state
+  -- Translate SSL_ERROR_WANT_READ and WANT_WRITE to poll events.
+  routine state,"tlsRetry",yes
+  i yes enterHost state
+    map assemble state,~ ("mov esi,eax; mov rdi,[tlsSession]; call [SSL_get_error]; mov esi,1; cmp eax,2; je near .poll; mov esi,4; cmp eax,3; je near .poll; mov eax,-1; jmp near .end",".poll: mov edi,[tlsSocket]; call tlsPoll; .end:")
+    leaveHost state
+  -- Expose only a complete authenticated request. Polls with zero wait can resume partial TLS input.
+  routine state,"httpsGetCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+48]; mov [rax],err; mov rax,[rbp+32]; mov [rax],0; cmp [tlsListener],0; je near .end","cmp [tlsPhase],3; jne near .time; mov edi,403; xor esi,esi; call tlsRespond; jmp near .end",".time: mov rax,[rbp+16]; mov eax,[rax]; cmp eax,60000; ja near .end; mov [rsp],eax; call tlsNow; mov ecx,[rsp]; add rax,rcx; mov qword [tlsDeadline],rax","cmp [tlsPhase],2; je near .read; cmp [tlsPhase],1; je near .handshake","mov edi,[tlsListener]; dec edi; mov esi,1; call tlsPoll; test eax,eax; js near .end; je near .idle","mov edi,[tlsListener]; dec edi; xor esi,esi; xor edx,edx; mov ecx,526336; call [accept4]; test eax,eax; js near .end; mov [tlsSocket],eax","mov rdi,[tlsCtx]; call [SSL_new]; test rax,rax; jne near .session; mov edi,[tlsSocket]; mov eax,3; syscall; jmp near .end")
+    map assemble state,~ (".session: mov qword [tlsSession],rax; mov rdi,rax; mov esi,[tlsSocket]; call [SSL_set_fd]; cmp eax,1; jne near .bad; mov [tlsPhase],1",".handshake: call [ERR_clear_error]; mov rdi,[tlsSession]; call [SSL_accept]; cmp eax,1; je near .connected; call tlsRetry; test eax,eax; jg near .handshake; jmp near .wait",".connected: mov [tlsPhase],2; mov [tlsUsed],0",".read: call [ERR_clear_error]; mov rdi,[tlsSession]; mov esi,[tlsUsed]; mov edx,65536; sub edx,esi; jle near .long; lea rsi,[tlsHeaders+rsi]; call [SSL_read]; test eax,eax; jg near .chunk","call tlsRetry; test eax,eax; jg near .read; .wait: js near .bad; cmp [rsp],0; je near .idle; call tlsDrop; jmp near .idle",".chunk: mov edx,[tlsUsed]; lea rdi,[tlsHeaders+rdx]; add [tlsUsed],eax; mov edx,eax; xor esi,esi; call [memchr]; test rax,rax; jne near .malformed")
+    map assemble state,~ ("mov eax,[tlsUsed]; mov byte [tlsHeaders+rax],0; mov rdi,tlsHeaders; mov rsi,tlsBreak; call [strstr]; test rax,rax; je near .read; cmp byte [rax+4],0; jne near .malformed","call tlsParse; test eax,eax; jne near .reject; mov rdi,[tlsTarget]; call [strlen]; mov rcx,[rbp+40]; cmp eax,[rcx+16]; ja near .long; mov [rsp+8],eax","call tlsAuthenticate; test eax,eax; jne near .reject; mov rdi,[rbp+32]; mov rsi,[tlsTarget]; mov edx,[rsp+8]; mov [rdi],edx; xor ecx,ecx",".copy: cmp ecx,edx; jae near .ready; movzx eax,byte [rsi+rcx]; movzx eax,byte [charOf+rax]; mov [rdi+rcx*4+4],eax; inc ecx; jmp near .copy",".ready: mov [tlsPhase],3; mov rax,[rbp+48]; mov [rax],1; jmp near .end",".long: mov eax,414; jmp near .reject; .malformed: mov eax,400; .reject: mov edi,eax; xor esi,esi; call tlsRespond; test eax,eax; je near .end")
+    assemble state,".idle: mov rax,[rbp+48]; mov [rax],0; jmp near .end; .bad: call tlsDrop; .end:"
+    leaveHost state
+  -- One HTTP/1.1 origin-form GET per connection. Reject duplicate routing, identity or framing fields.
+  routine state,"tlsParse",yes
+  i yes enterHost state
+    map assemble state,~ ("mov qword [rsp],0; mov qword [rsp+8],0; mov rdi,tlsHeaders; mov rsi,tlsLine; call [strstr]; test rax,rax; je near .bad; mov byte [rax],0; add rax,2; mov [rsp+16],rax","cmp [tlsHeaders],542393671; jne near .method; mov rdi,tlsHeaders; add rdi,4; mov qword [tlsTarget],rdi; cmp byte [rdi],47; jne near .bad",".scan: movzx eax,byte [rdi]; cmp eax,32; je near .version; jb near .bad; cmp eax,127; jae near .bad; cmp eax,35; je near .bad; inc rdi; jmp near .scan",".version: mov byte [rdi],0; inc rdi; mov rsi,tlsVersion; call [strcmp]; test eax,eax; jne near .bad; mov rdi,[tlsTarget]; mov rsi,tlsPath; mov edx,[tlsPrefixLen]; call [strncmp]; test eax,eax; jne near .deny",".header: mov rdi,[rsp+16]; mov [rsp+24],rdi; mov rsi,tlsLine; call [strstr]; test rax,rax; je near .bad; cmp rax,[rsp+24]; je near .done; mov byte [rax],0; add rax,2; mov [rsp+16],rax")
+    map assemble state,~ ("mov rdi,[rsp+24]; mov rsi,tlsFieldChars; call [strspn]; test eax,eax; je near .bad; mov rdx,[rsp+24]; add rdx,rax; cmp byte [rdx],58; jne near .bad; mov byte [rdx],0",".space: inc rdx; cmp byte [rdx],32; je near .space; cmp byte [rdx],9; je near .space; mov [rsp+32],rdx",".value: movzx eax,byte [rdx]; test eax,eax; je near .check; cmp eax,32; jb near .bad; cmp eax,127; je near .bad; inc rdx; jmp near .value",".check: mov rdi,[rsp+24]; mov rsi,tlsHostField; call [strcasecmp]; test eax,eax; jne near .auth; cmp [rsp],0; jne near .bad; mov [rsp],1; mov rdi,[rsp+32]; mov rsi,tlsAuthority; call [strcasecmp]; test eax,eax; jne near .deny; jmp near .header",".auth: mov rdi,[rsp+24]; mov rsi,tlsAuthField; call [strcasecmp]; test eax,eax; jne near .coding; cmp qword [tlsAuth],0; jne near .bad; mov rax,[rsp+32]; mov qword [tlsAuth],rax; jmp near .header")
+    map assemble state,~ (".coding: mov rdi,[rsp+24]; mov rsi,tlsCodingField; call [strcasecmp]; test eax,eax; je near .bad; mov rdi,[rsp+24]; mov rsi,tlsLengthField; call [strcasecmp]; test eax,eax; jne near .header","cmp [rsp+8],0; jne near .bad; mov [rsp+8],1; mov rdx,[rsp+32]; cmp byte [rdx],48; jne near .bad; cmp byte [rdx+1],0; jne near .bad; jmp near .header",".done: cmp [rsp],1; jne near .bad; xor eax,eax; jmp near .end; .bad: mov eax,400; jmp near .end; .deny: mov eax,403; jmp near .end; .method: mov eax,405; .end:")
+    leaveHost state
+  -- Only an established Kerberos mechanism may publish a caller. Never request delegated credentials.
+  routine state,"tlsAuthenticate",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rdi,[tlsAuth]; test rdi,rdi; je near .ask; mov rsi,tlsScheme; mov edx,10; call [strncasecmp]; test eax,eax; jne near .ask","mov rdi,[tlsAuth]; add rdi,10; mov [rsp+48],rdi; mov rsi,tlsBase64; call [strspn]; cmp eax,4; jb near .deny; test eax,3; jne near .deny; mov rsi,[rsp+48]; cmp byte [rsi+rax],0; jne near .deny; mov [rsp+56],eax; mov edx,eax; mov rdi,tlsDecoded; call [EVP_DecodeBlock]; test eax,eax; jle near .deny","mov rsi,[rsp+48]; mov ecx,[rsp+56]; cmp byte [rsi+rcx-1],61; jne near .input; dec eax; cmp byte [rsi+rcx-2],61; jne near .input; dec eax",".input: mov qword [tlsInput],rax; mov rax,tlsDecoded; mov qword [tlsInput+8],rax")
+    map assemble state,~ ("mov rdi,tlsMinor; mov rsi,tlsContext; mov rdx,[tlsCred]; mov rcx,tlsInput; mov r8,tlsBindings; mov r9,tlsCaller; mov rax,tlsMechanism; mov [rsp],rax; mov rax,tlsOutput; mov [rsp+8],rax; mov qword [rsp+16],0; mov qword [rsp+24],0; mov qword [rsp+32],0","call [gss_accept_sec_context]; test eax,eax; jne near .deny; cmp qword [tlsCaller],0; je near .deny; mov rdi,[tlsMechanism]; test rdi,rdi; je near .deny; mov rsi,tlsOid; call [gss_oid_equal]; test eax,eax; je near .deny")
+    -- Include the final server token on the application reply for mutual authentication.
+    map assemble state,~ ("mov rdx,[tlsOutput]; test rdx,rdx; je near .ok; cmp rdx,48000; ja near .deny; mov rdi,tlsEncoded; mov rsi,[tlsOutput+8]; call [EVP_EncodeBlock]; test eax,eax; jle near .deny","mov rdi,tlsChallenge; mov esi,65544; mov rdx,tlsProof; mov rcx,tlsEncoded; xor eax,eax; call [snprintf]; cmp eax,65544; jae near .deny",".ok: xor eax,eax; jmp near .end; .ask: mov eax,401; jmp near .end; .deny: mov eax,403; .end:")
+    leaveHost state
+  -- Map the authenticated name using Kerberos local-name policy, then query NSS including the primary group.
+  routine state,"callerInGroupCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+32]; mov [rax],err; cmp [tlsPhase],3; jne near .end; cmp qword [tlsCaller],0; je near .end","mov rcx,[rbp+16]; call fileName; test rax,rax; je near .end; mov rdi,rax; call [strlen]; mov rdx,[rbp+16]; cmp eax,[rdx]; jne near .end; mov rdi,nameRoom; call [getgrnam]; test rax,rax; je near .end; mov eax,[rax+16]; mov [rsp+8],eax","mov rdi,tlsMinor; mov rsi,[tlsCaller]; mov rdx,[tlsMechanism]; mov rcx,tlsLocal; call [gss_localname]; test eax,eax; jne near .end","mov rcx,[tlsLocal]; test rcx,rcx; je near .release; cmp rcx,1023; ja near .release; mov rsi,[tlsLocal+8]; xor eax,eax",".copy: mov dl,byte [rsi+rax]; test dl,dl; je near .release; mov byte [nameRoom+rax],dl; inc eax; cmp eax,ecx; jb near .copy; mov byte [nameRoom+rax],0")
+    map assemble state,~ ("mov rdi,nameRoom; call [getpwnam]; test rax,rax; je near .release; mov esi,[rax+20]; mov rdi,nameRoom; mov rdx,tlsGroups; mov rcx,rsp; mov [rsp],65536; call [getgrouplist]; cmp eax,65536; ja near .release","mov edx,[rsp+8]; xor ecx,ecx; .check: dec eax; js near .store; cmp [tlsGroups+rax*4],edx; jne near .check; inc ecx; .store: mov rax,[rbp+32]; mov [rax],ecx",".release: mov rdi,tlsMinor; mov rsi,tlsLocal; call [gss_release_buffer]; .end:")
+    leaveHost state
+  -- A reply consumes the pending request even if validation or transmission fails.
+  routine state,"httpsReplyCommand",yes
+  i yes enterHost state
+    assemble state,"mov rax,[rbp+48]; mov [rax],0; cmp [tlsPhase],3; jne near .end; mov rax,[rbp+16]; mov edi,[rax]; mov rsi,[rbp+32]; call tlsRespond; mov rcx,[rbp+48]; mov [rcx],eax; .end:"
+    leaveHost state
+  -- Build a bounded HTTP response. Only the server's own GSS output can supply authentication headers.
+  routine state,"tlsRespond",yes
+  i yes enterHost state
+    map assemble state,~ ("mov [rsp],edi; mov [rsp+8],rsi; mov [rsp+16],0; sub edi,200; cmp edi,399; ja near .drop; xor r8d,r8d; cmp rsi,2; jb near .header; mov ecx,[rsi]; cmp ecx,65536; ja near .drop",".count: dec ecx; js near .header; cmp [rsi+rcx*4+4],err; jge near .count; inc r8d; jmp near .count",".header: mov ecx,[rsp]; mov r9,tlsChallenge; cmp ecx,401; jne near .format; cmp byte [tlsChallenge],0; jne near .format; mov r9,tlsAsk",".format: mov rdi,tlsResponse; mov esi,66048; mov rdx,tlsFormat; xor eax,eax; call [snprintf]; cmp eax,66048; jae near .drop","mov rsi,[rsp+8]; cmp rsi,2; jb near .send; xor ecx,ecx; .byte: cmp ecx,[rsi]; jae near .send; mov edx,[rsi+rcx*4+4]; inc ecx; cmp edx,err; jge near .byte; movzx edx,dl; mov dl,byte [asciiOf+rdx]; mov byte [tlsResponse+rax],dl; inc eax; jmp near .byte",".send: mov [rsp+20],eax; call tlsNow; add rax,5000; mov qword [tlsDeadline],rax")
+    map assemble state,~ (".write: call [ERR_clear_error]; mov rdi,[tlsSession]; mov rsi,tlsResponse; mov edx,[rsp+20]; call [SSL_write]; cmp eax,[rsp+20]; je near .ok; call tlsRetry; test eax,eax; jg near .write; jmp near .drop",".ok: mov [rsp+16],1; mov rdi,[tlsSession]; call [SSL_shutdown]; .drop: call tlsDrop; mov eax,[rsp+16]")
+    leaveHost state
+  -- RFC 5929 tls-server-end-point for clients that supply GSS channel bindings.
+  routine state,"tlsBindCertificate",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rdi,[tlsCtx]; call [SSL_CTX_get0_certificate]; test rax,rax; je near .fail; mov [rsp+32],rax","mov rdi,rax; mov rsi,rsp; lea rdx,[rsp+4]; lea rcx,[rsp+8]; lea r8,[rsp+12]; call [X509_get_signature_info]; test eax,eax; je near .fallback","mov edi,[rsp]; cmp edi,64; je near .fallback; cmp edi,4; je near .fallback; test edi,edi; je near .fallback; call [OBJ_nid2sn]; test rax,rax; je near .fail; mov rdi,rax; call [EVP_get_digestbyname]; jmp near .digest",".fallback: call [EVP_sha256]; .digest: test rax,rax; je near .fail; mov [rsp+40],rax")
+    map assemble state,~ ("mov rdi,tlsEndpoint; mov rsi,tlsLabel; call [strcpy]; mov rdi,[rsp+32]; mov rsi,[rsp+40]; mov rdx,tlsEndpoint; add rdx,21; lea rcx,[rsp+16]; call [X509_digest]; cmp eax,1; jne near .fail","mov edx,[rsp+16]; add edx,21; mov qword [tlsBindings+48],rdx; mov rax,tlsEndpoint; mov qword [tlsBindings+56],rax; mov eax,1; jmp near .end; .fail: xor eax,eax; .end:")
+    leaveHost state
 linuxServices state::compiler:
   s yes#bool
-  -- No Windows token or HTTP.sys listener on this host. Fail closed.
+  -- Windows identity commands require a Windows access token.
   routine state,"windowsAccountCommand",yes
   assemble:yes state,"mov rax,[rsp+8]; mov [rax],0; ret"
   routine state,"inGroupCommand",yes
   assemble:yes state,"mov rax,[rsp+24]; mov [rax],err; ret"
-  routine state,"callerInGroupCommand",yes
-  assemble:yes state,"mov rax,[rsp+24]; mov [rax],err; ret"
-  routine state,"httpsListenCommand",yes
-  assemble:yes state,"mov rax,[rsp+40]; mov [rax],0; ret"
-  routine state,"httpsReplyCommand",yes
-  assemble:yes state,"mov rax,[rsp+40]; mov [rax],0; ret"
-  routine state,"httpsCloseCommand",yes
-  assemble:yes state,"ret"
-  routine state,"httpsGetCommand",yes
-  assemble:yes state,"mov rax,[rsp+24]; mov [rax],0; mov rax,[rsp+40]; mov [rax],err; ret"
+  linuxHttps state
   routine state,"authRequestCommand",yes
   assemble:yes state,"mov rax,[rsp+88]; mov [rax],0; mov rax,[rsp+104]; mov [rax],err; ret"
   routine state,"readImageCommand",yes
@@ -8257,11 +8388,11 @@ addLanguage state::compiler:  --| every word and command in the language
   addCommand state,"windowsAccount",(4),(true)  --| `windowsAccount account` Writes the current Windows account as DOMAIN\\name. It's empty if Windows can't supply the name or it doesn't fit.
   --| Checks the current Windows access token for an enabled group. Use a qualified group name or a numeric SID like "S-1-1-0". The bool is true if enabled, false if absent or disabled, and err if the lookup or check fails. This isn't a live directory query.
   addCommand state,"inGroup",(4,3),(false,true)  --| `inGroup "DOMAIN\\Readers",member`
-  --| Opens one Windows HTTP.sys listener with "kerberos" or "negotiate". Needs a bound TLS certificate and permission to register the URL prefix. The bool says if it opened.
+  --| Opens one HTTPS listener. Windows uses HTTP.sys. Linux requires HALTRON_TLS_CERT, HALTRON_TLS_KEY and a Kerberos service keytab. Both Linux modes require Kerberos.
   addCommand state,"httpsListen",(4,4,3),(false,false,true)  --| `httpsListen "https://app.example.org:8443/","kerberos",ok`
   --| Waits 0–60000 ms for an authenticated GET. The target includes the query. Returns `true` when a reply is required, `false` on timeout or automatic handling, and `err` on failure.
   addCommand state,"httpsGet",(0,4,3),(false,true,true)  --| `httpsGet 5000,target,ready`
-  --| Checks the authenticated caller's group membership between `httpsGet` and `httpsReply`. Returns `err` without a pending caller.
+  --| Checks the authenticated caller's group membership using the Windows token or Linux GSSAPI and NSS between `httpsGet` and `httpsReply`. Returns `err` without a pending caller.
   addCommand state,"callerInGroup",(4,3),(false,true)  --| `callerInGroup "DOMAIN\\Readers",allowed`
   --| Sends one response with status 200–599 and up to 65536 characters. Returns the send status and always clears caller state.
   addCommand state,"httpsReply",(0,4,3),(false,false,true)  --| `httpsReply 200,"hello",ok`

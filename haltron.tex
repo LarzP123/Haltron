@@ -1515,7 +1515,7 @@ supports PNG, JPEG, GIF and BMP, including monochrome BMP. Row zero is
 uppermost. Fully transparent pixels become \kw{null}. No distinct alpha
 channel is retained. On decode failure or insufficient capacity the
 destination length is zero and the status is false.
-\subsection{HTTP and Windows identity}
+\subsection{HTTP and identity}
 \begin{syntax}
 \begin{verbatim}
 windowsAccount >T                 inGroup T,>B
@@ -1535,7 +1535,7 @@ entries are separated by line feeds. Redirects are returned to the caller.
 The reference profile reports \kw{err} for transport failure, response
 truncation or timeout.
 \req \kw{authRequest} takes method, authentication mode, host, target,
-body, response and status. It uses HTTPS and the current Windows identity.
+body, response and status. On Windows it uses HTTPS and the current Windows identity.
 The mode \kw{"kerberos"} restricts authentication to Kerberos.
 The mode \kw{"negotiate"} permits Windows negotiation, including NTLM.
 The program shall select an intended, trusted destination. No raw ticket
@@ -2175,23 +2175,54 @@ an available graphical environment. Failure to open a dialog yields
 empty text for path selection and false for printing. Image formats
 are those recognized by the installed GdkPixbuf loaders. The orientation,
 capacity and transparent-pixel rules are unchanged.
-\req An ordinary HTTP exchange uses the host certificate trust store
-for HTTPS. The Linux profile does not expose Windows access tokens
-or HTTP.sys. The following results are required in their absence.
-No authenticated operation shall silently issue an anonymous request.
-\begin{center}
-\begin{tabular}{ll}
-\toprule
-Operation & Result\\\midrule
-\kw{windowsAccount} & Empty text\\
-\kw{inGroup}, \kw{callerInGroup} & \kw{err}\\
-\kw{authRequest} & Empty response and \kw{err} status\\
-\kw{httpsListen}, \kw{httpsReply} & False\\
-\kw{httpsGet} & Empty target and \kw{err}\\
-\kw{httpsClose} & Remain closed\\
-\bottomrule
-\end{tabular}
-\end{center}
+\req Ordinary HTTP exchanges use the host certificate trust store for
+HTTPS. Windows access tokens are unavailable. On Linux,
+\kw{windowsAccount} produces empty text and \kw{inGroup} returns
+\kw{err}. The Windows client command \kw{authRequest} clears the
+response and returns \kw{err} without sending an anonymous request.
+\subsection{Authenticated Linux listener}
+\req The listener uses OpenSSL 3 and MIT Kerberos GSSAPI. The prefix
+shall consist of \verb|https://|, a concrete host, an optional decimal
+port in $[1,65535]$ and a slash-terminated path. The default port is
+443. Bind the first resolved IPv4 address of the host. Do not substitute
+a wildcard address. The host shall be local to the server.
+\req Read the certificate chain and matching unencrypted private key
+from the PEM paths in \verb|HALTRON_TLS_CERT| and
+\verb|HALTRON_TLS_KEY|. Acquire acceptor credentials for
+\verb|HTTP/host| in the configured default realm using the system
+keytab selection rules, including \verb|KRB5_KTNAME|. The port is
+not part of the service principal. Failure to load these inputs or
+open the socket leaves a previously closed listener closed. Reopening
+an active listener returns false and leaves that listener intact.
+\req Require TLS 1.2 or later. Process one origin-form HTTP/1.1 GET
+per connection. Compare the Host field with the configured authority
+without regard to ASCII case and the target with the literal path
+prefix by byte. Preserve the query in the returned target. Request
+bodies, transfer coding and duplicate Host or Authorization fields
+are rejected. The header block is bounded by 65\,536 bytes.
+\req A receive waits for the socket, TLS handshake and HTTP header
+using a single monotonic deadline. A zero timeout performs a poll
+and may retain incomplete input for a later call. A positive timeout
+discards the incomplete connection on expiry. A timeout, challenge
+or handled rejection does not establish a caller. The timeout does
+not bound time spent in host authentication or directory services.
+\req Both supported modes require a complete Kerberos security
+context. A missing Negotiate token results in a 401 challenge.
+A rejected token or an incomplete exchange grants no access. Supply
+the certificate endpoint binding to GSSAPI for clients that use channel
+bindings. Include any final acceptor token in the reply. An application
+shall receive neither raw credentials nor a caller derived from
+unverified request text.
+\req During a pending request, map the authenticated principal using
+GSSAPI local-name policy. Resolve the user and the named group through
+NSS. Compare the group ID with the primary and supplementary group
+IDs of the mapped user. A successful lookup with no match returns
+false. An unavailable mapping, an unresolved name, a group list
+exceeding 65\,536 entries or absence of a pending request returns
+\kw{err}. Never substitute the server's process identity.
+\req Completion or failure of a reply, a second receive while a reply
+is pending, and closure invalidate the request identity and release
+its security context. A second reply to the same request returns false.
 \clause{Behavioral requirements (normative)}\label{contract}
 \subsection{Interpretation of requirements}
 \req A paragraph introduced by \emph{Example} or \emph{Note} is

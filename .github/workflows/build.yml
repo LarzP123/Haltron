@@ -42,7 +42,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-0t64 libcurl4t64 libx11-6 libgdk-pixbuf-2.0-0 xvfb xauth
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y krb5-kdc krb5-admin-server krb5-user openssl curl libgtk-3-0t64 libcurl4t64 libx11-6 libgdk-pixbuf-2.0-0 xvfb xauth
       - name: Bootstrap from the previous release and verify self-compilation
         run: |
           tag=$(gh release view --json tagName --jq .tagName)
@@ -137,6 +137,122 @@ jobs:
           ./haltron window.halt
           xvfb-run -a ./window > result
           test "$(cat result)" = "16711680,65280"
+      - name: Test authenticated HTTPS with a temporary local Kerberos realm
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          export PATH="$PATH:/usr/sbin"
+          tmp=$(mktemp -d)
+          cp haltron "$tmp/"
+          cd "$tmp"
+          umask 077
+          kdc=
+          server=
+          cleanup() {
+            if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi
+            if [ -n "$kdc" ]; then kill "$kdc" 2>/dev/null || true; fi
+            wait || true
+            rm -f client.keytab server.keytab key.pem master ccache db db.* .k5.*
+          }
+          trap cleanup EXIT
+          export KRB5_CONFIG=$PWD/krb5.conf KRB5_KDC_PROFILE=$PWD/kdc.conf
+          export KRB5_KTNAME=FILE:$PWD/server.keytab KRB5CCNAME=FILE:$PWD/ccache KRB5RCACHEDIR=$PWD
+          cat > krb5.conf <<EOF
+          [libdefaults]
+           default_realm = HALTRON.TEST
+           dns_lookup_kdc = false
+           dns_canonicalize_hostname = false
+           rdns = false
+          [realms]
+           HALTRON.TEST = {
+            kdc = 127.0.0.1:18888
+           }
+          EOF
+          cat > kdc.conf <<EOF
+          [kdcdefaults]
+           kdc_listen = 127.0.0.1:18888
+           kdc_tcp_listen = 127.0.0.1:18888
+          [realms]
+           HALTRON.TEST = {
+            database_name = $PWD/db
+            key_stash_file = $PWD/master
+            acl_file = $PWD/acl
+           }
+          EOF
+          kdb5_util create -s -P "$(openssl rand -hex 16)" >/dev/null
+          for name in HTTP/localhost "$(id -un)"; do
+            kadmin.local -q "addprinc -randkey $name" >/dev/null
+          done
+          kadmin.local -q "ktadd -k $PWD/server.keytab HTTP/localhost" >/dev/null
+          kadmin.local -q "ktadd -k $PWD/client.keytab $(id -un)" >/dev/null
+          krb5kdc -n >kdc.log 2>&1 &
+          kdc=$!
+          export HALTRON_TLS_CERT=$PWD/cert.pem HALTRON_TLS_KEY=$PWD/key.pem
+          openssl req -x509 -newkey rsa:2048 -nodes -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -days 1 -keyout key.pem -out cert.pem 2>/dev/null
+          kinit -kt "$PWD/client.keytab" "$(id -un)"
+          cat > integration.halt <<'HALT'
+          main member::[char,100],other::[char,100],mode::[char,20]:
+            s ok,allowed#bool,target#[char,128]
+            httpsListen "https://localhost:18443/app/",mode,ok
+            i ok!=true w "listen failed\n"
+              HALT
+            httpsGet 0,target,ok
+            w "poll ",ok,'\n'
+            foreach turn in 0..12:
+              z 0
+              httpsGet 5000,target,ok
+              i ok=true callerInGroup member,allowed
+                w "member ",allowed,'\n'
+                callerInGroup other,allowed
+                w "other ",allowed,'\n'
+                callerInGroup "no-such-haltron-group",allowed
+                w "unknown ",allowed,'\n'
+                callerInGroup member,allowed
+                i allowed=true httpsReply 200,target,ok
+                e httpsReply 403,"Forbidden",ok
+                w "sent ",ok,'\n'
+                callerInGroup member,allowed
+                w "after ",allowed,'\n'
+                httpsReply 200,"second reply",ok
+                w "duplicate ",ok,'\n'
+                httpsClose
+                httpsGet 0,target,ok
+                w "closed ",ok,'\n'
+                HALT
+              i ok=err w "receive failed\n"
+                HALT
+            httpsClose
+          HALT
+          ./haltron integration.halt
+          test "$(HALTRON_TLS_KEY=missing ./integration users root kerberos)" = 'listen failed'
+          request() {
+            /usr/bin/curl -4 --noproxy '*' --max-time 6 --cacert cert.pem -sS -D headers -o body -w '%{http_code}' "$@"
+          }
+          for mode in kerberos negotiate; do
+            : > server.log
+            ./integration "$(id -gn)" root "$mode" > server.log &
+            server=$!
+            for i in {1..100}; do
+              if grep -q '^poll false' server.log; then break; fi
+              sleep .05
+            done
+            grep -q '^poll false' server.log
+            url='https://localhost:18443/app/hello?x=y'
+            test "$(request "$url")" = 401
+            grep -qi '^WWW-Authenticate: Negotiate' headers
+            test "$(request -H 'Authorization: Negotiate AAAA' "$url")" = 403
+            test "$(request -H 'Host: wrong.invalid' "$url")" = 403
+            test "$(request https://localhost:18443/elsewhere)" = 403
+            test "$(request -X POST "$url")" = 405
+            test "$(request --negotiate -u : "$url")" = 200
+            grep -qi '^WWW-Authenticate: Negotiate ' headers
+            test "$(cat body)" = '/app/hello?x=y'
+            wait "$server"
+            server=
+            printf '%s\n' 'poll false' 'member true' 'other false' 'unknown err' 'sent true' 'after err' 'duplicate false' 'closed err' > expected
+            diff -u expected server.log
+            echo "$mode HTTPS checks passed"
+          done
       - name: Identify coverage commit
         if: runner.os == 'Windows'
         id: short
