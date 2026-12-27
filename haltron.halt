@@ -288,9 +288,9 @@ part:  --| one of the things an instruction works on
   scale::int
   number::int  --| the number, or how far after the rest of the place
   label::int  --| a label that gets added, or -1
-import:  --| something from Windows that the program uses
-  dll::[char,20]
-  name::[char,40]
+import:  --| external symbol and its shared library
+  dll::[char,40]
+  name::[char,60]
   label::int
   textLabel::int
   nameLabel::int
@@ -507,7 +507,7 @@ compiler:  --| everything the compiler knows
   isNear::bool  --| true if a jump can be too far for one byte
   bytes::[int,256]  --| the char that's saved as each byte
   addedAny::bool  --| true if a routine was added, so there could be more to add
-  imports::[import,160,together]
+  imports::[import,256,together]
   info::[char,20000]  --| the program's name and version
   moves::[char,4000000]  --| which places have an address in them
   file::[char,40000000]  --| the whole .exe file, or the page with the costs
@@ -2260,6 +2260,7 @@ addInstructions state::compiler:  --| adds the words that start instructions or 
   addInstruction state,"leave",0,201,0
   addInstruction state,"clc",0,248,0
   addInstruction state,"stc",0,249,0
+  addInstruction state,"syscall",0,3845,0
   addInstruction state,"rdtsc",0,3889,0
   addInstruction state,"copyints",0,165,243
   addInstruction state,"fillints",0,171,243
@@ -2365,7 +2366,7 @@ addDataPlace state::compiler,label::int:  --| adds the address of a label to the
 --| adds the list of what the program needs from Windows. The place of each thing ends up in its label.
 --| place and size: where the list is in the data
 addImports state::compiler,place::int,size::int:
-  s last=""#[char,20]
+  s last=""#[char,40]
   s size=20
   newLabel state,start#int
   startData state,start
@@ -2492,6 +2493,473 @@ padFile state::compiler:
   s left=(0-state.file.len)%512#int
   foreach turn in 0..left 512:
     s state.file[state.file.len]=state.bytes[0]
+-- ELF64 uses the same image base and RIP-relative fixups as the PE target.
+elfSegment state::compiler,kind::int,flags::int,offset::int,size::int,memory::int,alignment::int:
+  s address=offset+1073741824#int
+  addNumbersTo state,state.file,(kind,flags,offset,0,address,1,address,1,size,0,memory,0,alignment,0)
+elfTag state::compiler,tag::int,value::int,high::int:
+  addNumbersTo state,state.data,(tag,0,value,high)
+elfAlign state::compiler:
+  addBytes state,state.data,0,(0-state.data.len)%8
+makeLinux state::compiler:  --| builds a directly executable x86-64 ELF with eagerly resolved host symbols
+  s start=state.code.len+4096,n=state.imports.len,base,strings,symbols,hash,relocations,dynamic,length,lastName=0#int,last=""#[char,40]
+  roundUp start,4096
+  s base=start+1073741824
+  foreach import in state.imports:
+    startData state,import.label
+    addBytes state,state.data,0,8
+  s strings=state.data.len
+  addBytes state,state.data,0,1
+  foreach import in state.imports:
+    i import.dll!=last s last=import.dll,lastName=state.data.len-strings
+      concat state.data,last
+      addBytes state,state.data,0,1
+    s import.nameLabel=lastName,import.textLabel=state.data.len-strings
+    concat state.data,import.name
+    addBytes state,state.data,0,1
+  s length=state.data.len-strings
+  elfAlign state
+  s symbols=state.data.len
+  addNumbersTo state,state.data,(0,0,0,0,0,0)
+  foreach import in state.imports:
+    addNumbersTo state,state.data,(import.textLabel,18,0,0,0,0)
+  s hash=state.data.len
+  addNumbersTo state,state.data,(1,n+1,0,0)
+  foreach import in state.imports:
+    addBytes state,state.data,0,4
+  elfAlign state
+  s relocations=state.data.len
+  foreach import in state.imports at index:
+    addNumbersTo state,state.data,(base+state.labels[import.label].place,1,6,index+1,0,0)
+  s dynamic=state.data.len,last=""
+  foreach import in state.imports:
+    i import.dll!=last s last=import.dll
+      elfTag state,1,import.nameLabel,0
+  elfTag state,4,base+hash,1
+  elfTag state,5,base+strings,1
+  elfTag state,6,base+symbols,1
+  elfTag state,10,length,0
+  elfTag state,11,24,0
+  elfTag state,7,base+relocations,1
+  elfTag state,8,24*n,0
+  elfTag state,9,24,0
+  elfTag state,0,0,0
+  fillPlaces state,start
+  s state.file=""
+  map addBytes state,state.file,~,1 (127,69,76,70,2,1,1,0)
+  addBytes state,state.file,0,8
+  addNumbersTo state,state.file,(4063234,1,1073745920+state.labels[state.startLabel].place,1,64,0,0,0,0,3670080,6,0)
+  elfSegment state,6,4,64,336,336,8
+  elfSegment state,3,4,400,28,28,1
+  elfSegment state,1,5,0,start,start,4096
+  elfSegment state,1,6,start,state.data.len,state.data.len+state.spaceSize,4096
+  elfSegment state,2,6,start+dynamic,state.data.len-dynamic,state.data.len-dynamic,8
+  elfSegment state,1685382481,6,0,0,0,16
+  concat state.file,"/lib64/ld-linux-x86-64.so.2"
+  s left=4096-state.file.len#int
+  foreach pad in 0..left 4096:
+    s state.file[state.file.len]=state.bytes[0]
+  concat state.file,state.code
+  s left=start-state.file.len
+  foreach pad in 0..left 4096:
+    s state.file[state.file.len]=state.bytes[0]
+  concat state.file,state.data
+-- The generated code preserves rsi, rdi and xmm6..15 across calls. System V does not.
+enterHost state::compiler:
+  map assemble state,~ ("push rbp; mov rbp,rsp; push rsi; push rdi; sub rsp,240; and rsp,-16","movups [rsp+80],xmm6; movups [rsp+96],xmm7; movups [rsp+112],xmm8; movups [rsp+128],xmm9; movups [rsp+144],xmm10","movups [rsp+160],xmm11; movups [rsp+176],xmm12; movups [rsp+192],xmm13; movups [rsp+208],xmm14; movups [rsp+224],xmm15")
+leaveHost state::compiler:
+  map assemble state,~ ("movups xmm6,[rsp+80]; movups xmm7,[rsp+96]; movups xmm8,[rsp+112]; movups xmm9,[rsp+128]; movups xmm10,[rsp+144]","movups xmm11,[rsp+160]; movups xmm12,[rsp+176]; movups xmm13,[rsp+192]; movups xmm14,[rsp+208]; movups xmm15,[rsp+224]","lea rsp,[rbp-16]; pop rdi; pop rsi; leave; ret")
+linuxSlot state::compiler,name::[char],yes::bool:  --| binds an indirect runtime call to generated code
+  keyOf name,key#int
+  findWord state,name,key,place#int
+  s slot=state.asmWords[place].number#int,yes=state.asmWords[place].isUsed&state.labels[slot].place<0
+  HALT:yes=false
+  s state.routine++,state.localFixes=null
+  startData state,slot
+  newLabel state,entry#int
+  addDataPlace state,entry
+  placeLabel state,entry
+linuxMath state::compiler,name::[char]:
+  linuxSlot state,name,yes#bool
+  HALT:yes=false
+  enterHost state
+  s symbol="lib_"#[char,50],call="call ["#[char,80]
+  concat symbol,name
+  map concat call,~ (symbol,"]")
+  assemble state,call
+  leaveHost state
+  keyOf symbol,key#int
+  findWord state,symbol,key,place#int
+  s state.imports[state.imports.len]=("libm.so.6",name,state.asmWords[place].number)
+linuxImports state::compiler:  --| calls from the common runtime into the Linux kernel and shared libraries
+  s yes#bool
+  linuxSlot state,"GetStdHandle",yes
+  assemble:yes state,"mov eax,-10; sub eax,ecx; ret"
+  linuxSlot state,"ReadFile",yes
+  assemble:yes state,"push rdi; push rsi; mov edi,ecx; mov rsi,rdx; mov edx,r8d; .again: xor eax,eax; syscall; cmp eax,-4; je .again; test eax,eax; js .bad; mov [r9],eax; mov eax,1; jmp .end; .bad: xor eax,eax; .end: pop rsi; pop rdi; ret"
+  linuxSlot state,"WriteFile",yes
+  i yes assemble state,"push rdi; push rsi; mov edi,ecx; mov rsi,rdx; mov edx,r8d; mov [r9],0; .again: mov eax,1; syscall; cmp eax,-4; je .again; test eax,eax; jle .bad; add [r9],eax; add rsi,rax; sub edx,eax; jne .again; mov eax,1; jmp .end; .bad: xor eax,eax; .end: pop rsi; pop rdi; ret"
+  linuxSlot state,"Sleep",yes
+  i yes assemble state,"push rdi; push rsi; sub rsp,16; mov eax,ecx; xor edx,edx; mov ecx,1000; div ecx; mov [rsp],rax; imul edx,edx,1000000; mov [rsp+8],rdx; mov rdi,rsp; mov rsi,rsp; .more: mov eax,35; syscall; cmp eax,-4; je .more; add rsp,16; pop rsi; pop rdi; ret"
+  linuxSlot state,"strtod",yes
+  i yes enterHost state
+    assemble state,"mov rdi,rcx; mov rsi,rdx; call [lib_strtod]"
+    leaveHost state
+    keyOf "lib_strtod",key#int
+    findWord state,"lib_strtod",key,place#int
+    s state.imports[state.imports.len]=("libc.so.6","strtod",state.asmWords[place].number)
+  linuxSlot state,"__stdio_common_vsprintf",yes
+  i yes enterHost state
+    assemble state,"mov rdi,rdx; mov rsi,r8; mov rdx,r9; mov rax,[rbp+56]; movsd xmm0,[rax]; mov eax,1; call [snprintf]"
+    leaveHost state
+  addFrom state,"libc.so.6","snprintf,malloc,free,isatty,mkstemp,rename,unlink,calloc,strcmp,strpbrk,asprintf,strsep,strchr"
+  map linuxMath state,~ ("sin","cos","tan","asin","acos","atan","atan2","log","floor","ceil","round","pow","fmod")
+  space state,"linuxArgs",8
+  space state,"tempPath",1040
+  words state,"tempSuffix",".XXXXXX"
+  linuxLibraries state
+linuxStart state::compiler:  --| the kernel supplies argc followed by argv on the initial stack
+  s previous=state.startLabel#int
+  newLabel state,state.startLabel
+  placeLabel state,state.startLabel
+  map assemble state,~ ("mov qword [linuxArgs],rsp; xor edi,edi; mov esi,16777216; mov edx,3; mov r10d,34; mov r8,-1; xor r9d,r9d; mov eax,9; syscall","test rax,rax; jns .stack; mov edi,1; mov eax,60; syscall; .stack: lea rsp,[rax+16777208]")
+  s jump="jmp @"#[char,60]
+  addNumber jump,previous
+  assemble state,jump
+windowsFiles state::compiler:
+  s yes#bool
+  routine state,"getMemory",yes
+  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; mov [rbp-8],rcx; call [GetProcessHeap]; mov rcx,rax; xor edx,edx; mov r8,[rbp-8]; call [HeapAlloc]; leave; ret"
+  routine state,"freeMemory",yes
+  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; mov [rbp-8],rcx; call [GetProcessHeap]; mov rcx,rax; xor edx,edx; mov r8,[rbp-8]; call [HeapFree]; leave; ret"
+  routine state,"openFile",yes
+  -- the name in rcx, how to use it in edx and what to do if it's there or not in r8d. rax is -1 if it can't
+  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,64; and rsp,-16; mov [rsp+32],r8d; mov r8d,3; xor r9d,r9d; mov [rsp+40],128; mov qword [rsp+48],0; call [CreateFileA]; leave; ret"
+  routine state,"closeFile",yes
+  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,32; and rsp,-16; call [CloseHandle]; leave; ret"
+  routine state,"moveAway",yes
+  -- Windows can't replace a program that's running, but it can move it. That's how the compiler can make itself again
+  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,592; and rsp,-16; call [GetLastError]; cmp eax,32; jne .end; mov ecx,260; lea rdx,[rsp+32]; call [GetTempPathA]; lea rcx,[rsp+32]; mov rdx,oldWord; xor r8d,r8d; lea r9,[rsp+304]; call [GetTempFileNameA]; mov rcx,nameRoom; lea rdx,[rsp+304]; mov r8d,1; call [MoveFileExA]; .end: leave; ret"
+  routine state,"start",yes
+  i yes assemble state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; lea rax,[rsp-16646144]; mov qword [stackEnd],rax; mov ecx,-11; call [GetStdHandle]; mov qword [outHandle],rax; mov rcx,rax; call [GetFileType]; cmp eax,2; jne .file; mov [isTerminal],1; .file:"
+    assemble:state.usesCores state,"call [TlsAlloc]; mov [memorySlot],eax; mov ecx,eax; mov rdx,block; call [TlsSetValue]"
+    assemble state,"leave; ret"
+  routine state,"wordAt",yes
+  -- the word at position ecx, or 0. The program's own name is 0
+  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; mov [rbp-4],ecx; mov ecx,1; call [_configure_narrow_argv]; call [__p___argc]; mov ecx,[rax]; xor eax,eax; cmp [rbp-4],ecx; jge .end; call [__p___argv]; mov rax,[rax]; mov ecx,[rbp-4]; mov rax,[rax+rcx*8]; .end: leave; ret"
+  routine state,"finish",yes
+  assemble:yes state,"sub rsp,40; call flush; mov ecx,[exitCode]; call [ExitProcess]"
+  routine state,"clsCommand",yes
+  -- old terminals only clear if they're told that these codes are coming
+  i yes assemble state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; mov rcx,[outHandle]; lea rdx,[rsp+32]; call [GetConsoleMode]; test eax,eax; je .show; mov rcx,[outHandle]; mov edx,[rsp+32]; or edx,4; call [SetConsoleMode]"
+    assemble state,".show: mov cl,27; call put; mov rcx,clearWords; call printWord; mov cl,27; call put; mov rcx,topWords; call printWord; leave; jmp showText"
+  routine state,"kCommand",yes
+  i yes assemble state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; call flush; mov rax,[pump]; test rax,rax; je .terminal; call rax; mov ecx,[keyCount]; test ecx,ecx; je .terminal; mov eax,[keys]; dec ecx; mov [keyCount],ecx; xor edx,edx"
+    map assemble state,~ (".move: cmp edx,ecx; jge .end; mov r8d,[keys+rdx*4+4]; mov [keys+rdx*4],r8d; inc edx; jmp .move",".terminal: call [_kbhit]; mov ecx,eax; mov eax,err; test ecx,ecx; je .end; call [_getch]; cmp eax,255; ja .bad; movzx eax,byte [charOf+rax]; jmp .end; .bad: mov eax,err; .end: mov rcx,[rbp+16]; mov [rcx],eax; leave; ret")
+linuxFiles state::compiler:
+  s yes#bool
+  routine state,"start",yes
+  i yes enterHost state
+    assemble state,"lea rax,[rsp-16646144]; mov qword [stackEnd],rax; mov qword [outHandle],1; mov edi,1; call [isatty]; mov [isTerminal],eax"
+    leaveHost state
+  routine state,"finish",yes
+  assemble:yes state,"call flush; mov edi,[exitCode]; mov eax,60; syscall"
+  routine state,"wordAt",yes
+  assemble:yes state,"mov rdx,[linuxArgs]; xor eax,eax; cmp ecx,[rdx]; jae .end; mov rax,[rdx+rcx*8+8]; .end: ret"
+  routine state,"getMemory",yes
+  i yes enterHost state
+    assemble state,"mov rdi,rcx; call [malloc]"
+    leaveHost state
+  routine state,"freeMemory",yes
+  i yes enterHost state
+    assemble state,"mov rdi,rcx; call [free]"
+    leaveHost state
+  routine state,"openFile",yes
+  i yes assemble state,"push rdi; push rsi; mov rdi,rcx; xor esi,esi; cmp r8d,2; jne .open; mov esi,577; .open: mov edx,438; mov eax,2; syscall; test rax,rax; jns .ok; mov rax,-1; .ok: pop rsi; pop rdi; ret"
+  routine state,"closeFile",yes
+  assemble:yes state,"push rdi; mov edi,ecx; mov eax,3; syscall; pop rdi; ret"
+  routine state,"moveAway",yes
+  assemble:yes state,"ret"
+  routine state,"writeProgramCommand",yes
+  -- Publish a completed executable by rename so a running compiler can replace itself.
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+48]; mov [rax],0; call flush; mov rcx,[rbp+16]; call fileName; test rax,rax; je near .end; xor ecx,ecx",".copy: mov dl,byte [nameRoom+rcx]; test dl,dl; je .suffix; mov byte [tempPath+rcx],dl; inc ecx; jmp .copy",".suffix: mov rdx,[tempSuffix]; mov [tempPath+rcx],rdx; mov rdi,tempPath; call [mkstemp]; test eax,eax; js near .end; mov [rsp+32],eax","mov rdx,[outHandle]; mov [rsp+40],rdx; mov qword [outHandle],rax; mov ecx,[exitCode]; mov [rsp+48],ecx; mov [exitCode],0; mov rcx,[rbp+32]; call printText; call flush")
+    map assemble state,~ ("mov rdx,[rsp+40]; mov qword [outHandle],rdx; mov ecx,[exitCode]; mov [rsp+52],ecx; mov ecx,[rsp+48]; mov [exitCode],ecx; mov edi,[rsp+32]; mov esi,493; mov eax,91; syscall; or [rsp+52],eax; mov eax,3; syscall; or eax,[rsp+52]; jne .bad","mov rdi,tempPath; mov rsi,nameRoom; call [rename]; test eax,eax; jne .bad; mov rax,[rbp+48]; mov [rax],1; jmp .end; .bad: mov rdi,tempPath; call [unlink]; .end:")
+    leaveHost state
+  routine state,"clsCommand",yes
+  assemble:yes state,"mov cl,27; call put; mov rcx,clearWords; call printWord; mov cl,27; call put; mov rcx,topWords; call printWord; jmp showText"
+  routine state,"kCommand",yes
+  i yes enterHost state
+    assemble state,"call flush; xor edi,edi; mov esi,21505; lea rdx,[rsp+16]; mov eax,16; syscall; mov [rsp+8],eax; test eax,eax; jne .poll; mov eax,[rsp+28]; mov [rsp+12],eax; and [rsp+28],-11; mov esi,21506; mov eax,16; syscall; .poll:"
+    map assemble state,~ ("mov qword [rsp],0; mov [rsp+4],1; mov rdi,rsp; mov esi,1; xor edx,edx; mov eax,7; syscall; cmp eax,1; jne .none; xor edi,edi; mov rsi,rsp; mov edx,1; xor eax,eax; syscall; cmp eax,1; jne .none","movzx eax,byte [rsp]; movzx eax,byte [charOf+rax]; jmp .store; .none: mov eax,err; .store: mov rcx,[rbp+16]; mov [rcx],eax")
+    assemble state,"cmp [rsp+8],0; jne .end; mov eax,[rsp+12]; mov [rsp+28],eax; xor edi,edi; mov esi,21506; lea rdx,[rsp+16]; mov eax,16; syscall; .end:"
+    leaveHost state
+linuxLibraries state::compiler:
+  addFrom state,"libgdk_pixbuf-2.0.so.0","gdk_pixbuf_new_from_file,gdk_pixbuf_get_width,gdk_pixbuf_get_height,gdk_pixbuf_get_n_channels,gdk_pixbuf_get_rowstride,gdk_pixbuf_read_pixels,gdk_pixbuf_new,gdk_pixbuf_get_pixels,gdk_pixbuf_fill"
+  addFrom state,"libgobject-2.0.so.0","g_object_unref,g_signal_connect_data"
+  addFrom state,"libcurl.so.4","curl_slist_append,curl_easy_init,curl_easy_setopt,curl_easy_perform,curl_easy_getinfo,curl_easy_cleanup,curl_slist_free_all"
+  words state,"httpPlain","http"
+  words state,"httpSecure","https"
+  words state,"forbiddenHost","/\\?#@ \t\n"
+  words state,"forbiddenMethod"," \t\n"
+  words state,"urlPattern","%s://%s%s"
+  words state,"newlineByte","\n"
+  addFrom state,"libX11.so.6","XOpenDisplay,XDefaultScreen,XDefaultVisual,XDefaultDepth,XRootWindow,XCreateSimpleWindow,XStoreName,XInternAtom,XSetWMProtocols,XSelectInput,XMapWindow,XCreateImage,XDestroyImage,XDestroyWindow,XDefaultGC,XPutImage,XPending,XNextEvent,XQueryKeymap,XKeysymToKeycode,XQueryPointer,XWarpPointer,XGetInputFocus,XFlush"
+  space state,"displayX,deleteX,frameX,bufferX,contextX",8
+  space state,"eventX",192
+  space state,"heldX",32
+  words state,"deleteName","WM_DELETE_WINDOW"
+  table state,"keyX",keys#bool
+  i keys addKey state,"left",81
+    addKey state,"up",82
+    addKey state,"right",83
+    addKey state,"down",84
+    addKey state,"space",32
+    addKey state,"shift",225
+    addKey state,"ctrl",227
+    addKey state,"alt",233
+    addKey state,"enter",13
+    addKey state,"tab",9
+    addKey state,"backspace",8
+    addKey state,"escape",27
+    addBytes state,state.data,0,1
+  addFrom state,"libgtk-3.so.0","gtk_init_check,gtk_file_chooser_native_new,gtk_file_chooser_set_current_name,gtk_file_chooser_set_do_overwrite_confirmation,gtk_native_dialog_run,gtk_file_chooser_get_filename,gtk_print_operation_new,gtk_print_operation_run,gtk_print_operation_set_n_pages,gtk_print_context_get_cairo_context,gtk_print_context_get_width,gtk_print_context_get_height,gtk_print_context_create_pango_layout"
+  addFrom state,"libglib-2.0.so.0","g_free,g_utf8_make_valid"
+  addFrom state,"libpango-1.0.so.0","pango_layout_set_text,pango_layout_set_width,pango_layout_set_wrap,pango_layout_get_pixel_size"
+  addFrom state,"libpangocairo-1.0.so.0","pango_cairo_show_layout"
+  addFrom state,"libcairo.so.2","cairo_translate,cairo_scale,cairo_paint"
+  addFrom state,"libgdk-3.so.0","gdk_cairo_set_source_pixbuf"
+  words state,"saveTitle","Save"
+  words state,"cancelTitle","Cancel"
+  words state,"beginSignal","begin-print"
+  words state,"drawSignal","draw-page"
+  addFrom state,"libssl.so.3","TLS_server_method,SSL_CTX_get0_certificate,SSL_CTX_new,SSL_CTX_ctrl,SSL_CTX_free,SSL_CTX_use_certificate_chain_file,SSL_CTX_use_PrivateKey_file,SSL_CTX_check_private_key,SSL_CTX_set_default_passwd_cb,SSL_new,SSL_free,SSL_accept,SSL_set_fd,SSL_get_error,SSL_read,SSL_write,SSL_shutdown"
+  addFrom state,"libcrypto.so.3","X509_digest,X509_get_signature_info,OBJ_nid2sn,EVP_get_digestbyname,EVP_sha256,ERR_clear_error,EVP_DecodeBlock,EVP_EncodeBlock"
+  addFrom state,"libgssapi_krb5.so.2","gss_import_name,gss_acquire_cred,gss_release_name,gss_release_cred,gss_accept_sec_context,gss_delete_sec_context,gss_release_buffer,gss_oid_equal,gss_localname"
+  addFrom state,"libc.so.6","getenv,gethostbyname,strlen,strcpy,strncmp,strcasecmp,strncasecmp,strstr,strspn,socket,bind,listen,accept4,setsockopt,signal,getpwnam,getgrnam,getgrouplist,memchr,explicit_bzero"
+  space state,"tlsPhase,tlsUsed",4
+  space state,"tlsCtx,tlsSession,tlsCred,tlsCaller,tlsContext,tlsMechanism,tlsService,tlsMinor,tlsDeadline,tlsTarget,tlsAuth,tlsListener,tlsSocket,tlsPrefixLen,tlsSignal,tlsSignalSet",8
+  space state,"tlsAddress,tlsInput,tlsOutput,tlsLocal,tlsOid,tlsPrincipalOid",16
+  space state,"tlsAuthority,tlsHost,tlsPath,tlsServiceName",1040
+  space state,"tlsHeaders,tlsChallenge,tlsEncoded,tlsDecoded",65544
+  space state,"tlsGroups",262144
+  space state,"tlsResponse",132096
+  words state,"tlsCertEnv","HALTRON_TLS_CERT"
+  words state,"tlsKeyEnv","HALTRON_TLS_KEY"
+  words state,"tlsHostChars","abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
+  words state,"tlsServiceFormat","HTTP/%s"
+  words state,"tlsVersion","HTTP/1.1"
+  words state,"tlsHostField","Host"
+  words state,"tlsAuthField","Authorization"
+  words state,"tlsCodingField","Transfer-Encoding"
+  words state,"tlsLengthField","Content-Length"
+  words state,"tlsScheme","Negotiate "
+  words state,"tlsBase64","ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+  words state,"tlsFieldChars","abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+  space state,"tlsBindings",64
+  space state,"tlsEndpoint",96
+  words state,"tlsLabel","tls-server-end-point:"
+  tlsWords state,"tlsLine","\n"
+  tlsWords state,"tlsBreak","\n\n"
+  tlsWords state,"tlsAsk","WWW-Authenticate: Negotiate\n"
+  tlsWords state,"tlsProof","WWW-Authenticate: Negotiate %s\n"
+  tlsWords state,"tlsFormat","HTTP/1.1 %d Reply\nConnection: close\nContent-Type: text/plain; charset=utf-8\nContent-Length: %d\n%s\n"
+  table state,"tlsKrb",used#bool
+  i used map addBytes state,state.data,~,1 (42,134,72,134,247,18,1,2,2,1)
+tlsWords state::compiler,name::[char],text::[char]:  --| protocol lines end in CRLF
+  s wire#[char,512]
+  foreach letter in text:
+    s:letter='\n' wire[wire.len]=state.bytes[13]
+    concat wire,letter
+  words state,name,wire
+linuxHttps state::compiler:
+  s yes#bool
+  -- tlsPhase is 0 idle, 1 handshaking, 2 reading headers or 3 awaiting a reply.
+  -- Require a concrete host and path. Bind the local address named in the URL.
+  routine state,"httpsListenCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+48]; mov [rax],0; cmp [tlsListener],0; jne near .end","mov rcx,[rbp+32]; call fileName; test rax,rax; je near .end; mov rdi,rax; call [strlen]; mov rdx,[rbp+32]; cmp eax,[rdx]; jne near .end; mov rdi,nameRoom; mov rsi,kerberosWord; call [strcmp]; test eax,eax; je near .url; mov rdi,nameRoom; mov rsi,negotiateWord; call [strcmp]; test eax,eax; jne near .end",".url: mov rcx,[rbp+16]; call fileName; test rax,rax; je near .end; mov rcx,[rbp+16]; cmp r8d,[rcx]; jne near .end; cmp r8d,10; jb near .end; cmp [rax],1886680168; jne near .end; cmp [rax+4],791624307; jne near .end; cmp byte [rax+r8-1],47; jne near .end","mov rdi,nameRoom; call [strlen]; mov rcx,[rbp+16]; cmp eax,[rcx]; jne near .end; mov rdi,nameRoom; add rdi,8; mov esi,47; call [strchr]; test rax,rax; je near .end; mov [rsp],rax; mov rsi,rax; mov rdi,tlsPath; call [strcpy]")
+    map assemble state,~ ("mov rdi,tlsPath; call [strlen]; mov [tlsPrefixLen],eax; mov rax,[rsp]; mov byte [rax],0; mov rdi,tlsAuthority; mov rsi,nameRoom; add rsi,8; call [strcpy]","mov rdi,tlsHost; mov rsi,tlsAuthority; call [strcpy]; mov rdi,tlsHost; mov esi,58; call [strchr]; mov edx,443; test rax,rax; je near .port","mov byte [rax],0; xor edx,edx; .digit: inc rax; movzx ecx,byte [rax]; test ecx,ecx; je near .port; sub ecx,48; cmp ecx,9; ja near .end; imul edx,edx,10; add edx,ecx; cmp edx,65535; ja near .end; jmp near .digit",".port: test edx,edx; je near .end; mov byte [tlsAddress+3],dl; shr edx,8; mov byte [tlsAddress+2],dl; mov byte [tlsAddress],2","mov rdi,tlsHost; mov rsi,tlsHostChars; call [strspn]; test eax,eax; je near .end; cmp eax,253; ja near .end; cmp byte [tlsHost+rax],0; jne near .end")
+    assemble state,"mov rdi,tlsHost; call [gethostbyname]; test rax,rax; je near .end; cmp [rax+20],4; jne near .end; mov rax,[rax+24]; mov rax,[rax]; test rax,rax; je near .end; mov eax,[rax]; test eax,eax; je near .end; mov [tlsAddress+4],eax"
+    -- The credentials and TLS context must both be ready before accepting connections.
+    map assemble state,~ ("call tlsAcquire; test eax,eax; je near .failed; call [TLS_server_method]; mov rdi,rax; call [SSL_CTX_new]; test rax,rax; je near .failed; mov qword [tlsCtx],rax","mov rdi,rax; mov esi,123; mov edx,771; xor ecx,ecx; call [SSL_CTX_ctrl]; cmp eax,1; jne near .failed","mov rdi,[tlsCtx]; mov rsi,tlsNoPassword; call [SSL_CTX_set_default_passwd_cb]","mov rdi,tlsCertEnv; call [getenv]; test rax,rax; je near .failed; mov rdi,[tlsCtx]; mov rsi,rax; call [SSL_CTX_use_certificate_chain_file]; cmp eax,1; jne near .failed","mov rdi,tlsKeyEnv; call [getenv]; test rax,rax; je near .failed; mov rdi,[tlsCtx]; mov rsi,rax; mov edx,1; call [SSL_CTX_use_PrivateKey_file]; cmp eax,1; jne near .failed; mov rdi,[tlsCtx]; call [SSL_CTX_check_private_key]; cmp eax,1; jne near .failed")
+    map assemble state,~ ("call tlsBindCertificate; test eax,eax; je near .failed; mov edi,2; mov esi,526337; xor edx,edx; call [socket]; test eax,eax; js near .failed; mov [rsp],eax; inc eax; mov [tlsListener],eax","mov edi,[rsp]; mov esi,1; mov edx,2; lea rcx,[rsp+8]; mov [rsp+8],1; mov r8d,4; call [setsockopt]","mov edi,[rsp]; mov rsi,tlsAddress; mov edx,16; call [bind]; test eax,eax; jne near .failed; mov edi,[rsp]; mov esi,16; call [listen]; test eax,eax; jne near .failed","mov edi,13; mov esi,1; call [signal]; cmp rax,-1; je near .failed; mov qword [tlsSignal],rax; mov [tlsSignalSet],1; mov rax,[rbp+48]; mov [rax],1; jmp near .end",".failed: call tlsStop; .end:")
+    leaveHost state
+  -- Never prompt for a private key password inside a Haltron command.
+  routine state,"tlsNoPassword",yes
+  i yes enterHost state
+    assemble state,"xor eax,eax"
+    leaveHost state
+  -- Acquire an acceptor credential for HTTP/host in the configured realm, never an arbitrary keytab entry.
+  routine state,"tlsAcquire",yes
+  i yes enterHost state
+    map assemble state,~ ("mov [tlsPrincipalOid],10; mov [tlsOid],9; mov rax,tlsKrb; mov qword [tlsPrincipalOid+8],rax; mov qword [tlsOid+8],rax","mov rdi,tlsServiceName; mov esi,1040; mov rdx,tlsServiceFormat; mov rcx,tlsHost; xor eax,eax; call [snprintf]; mov [rsp+24],rax; mov rax,tlsServiceName; mov [rsp+32],rax","mov rdi,tlsMinor; lea rsi,[rsp+24]; mov rdx,tlsPrincipalOid; mov rcx,tlsService; call [gss_import_name]; test eax,eax; jne near .bad","mov rdi,tlsMinor; mov rsi,[tlsService]; xor edx,edx; xor ecx,ecx; mov r8d,2; mov r9,tlsCred; mov qword [rsp],0; mov qword [rsp+8],0; call [gss_acquire_cred]; mov [rsp+16],eax","mov rdi,tlsMinor; mov rsi,tlsService; call [gss_release_name]; cmp [rsp+16],0; jne near .bad; mov eax,1; jmp near .end; .bad: xor eax,eax; .end:")
+    leaveHost state
+  -- Discard the pending request and release the listener.
+  routine state,"httpsCloseCommand",yes
+  i yes enterHost state
+    assemble state,"call tlsStop"
+    leaveHost state
+  -- The stored listener descriptor is biased by one so zero always means closed.
+  routine state,"tlsStop",yes
+  i yes enterHost state
+    map assemble state,~ ("call tlsDrop; cmp [tlsSignalSet],0; je near .socket; mov edi,13; mov rsi,[tlsSignal]; call [signal]; mov [tlsSignalSet],0; .socket: mov edi,[tlsListener]; test edi,edi; je near .context; dec edi; mov eax,3; syscall; mov [tlsListener],0",".context: mov rdi,[tlsCtx]; test rdi,rdi; je near .cred; call [SSL_CTX_free]; mov qword [tlsCtx],0",".cred: cmp qword [tlsCred],0; je near .end; mov rdi,tlsMinor; mov rsi,tlsCred; call [gss_release_cred]; mov qword [tlsCred],0; .end:")
+    leaveHost state
+  -- Every completion path invalidates the caller, GSS context and accepted socket.
+  routine state,"tlsDrop",yes
+  i yes enterHost state
+    map assemble state,~ ("cmp qword [tlsCaller],0; je near .context; mov rdi,tlsMinor; mov rsi,tlsCaller; call [gss_release_name]; mov qword [tlsCaller],0",".context: cmp qword [tlsContext],0; je near .output; mov rdi,tlsMinor; mov rsi,tlsContext; xor edx,edx; call [gss_delete_sec_context]; mov qword [tlsContext],0",".output: cmp qword [tlsOutput+8],0; je near .ssl; mov rdi,tlsMinor; mov rsi,tlsOutput; call [gss_release_buffer]; mov qword [tlsOutput+8],0; mov qword [tlsOutput],0",".ssl: mov rdi,[tlsSession]; test rdi,rdi; je near .end; call [SSL_free]; mov qword [tlsSession],0; mov edi,[tlsSocket]; mov eax,3; syscall; .end: mov [tlsPhase],0; mov byte [tlsChallenge],0; mov qword [tlsAuth],0; mov qword [tlsTarget],0")
+    -- Discard request and proof bytes after releasing their GSS and TLS owners.
+    map assemble state,~ ("mov rdi,tlsHeaders; mov esi,65544; call [explicit_bzero]","mov rdi,tlsDecoded; mov esi,65544; call [explicit_bzero]","mov rdi,tlsEncoded; mov esi,65544; call [explicit_bzero]","mov rdi,tlsChallenge; mov esi,65544; call [explicit_bzero]","mov rdi,tlsResponse; mov esi,132096; call [explicit_bzero]")
+    leaveHost state
+  -- Monotonic milliseconds. The timeout covers the whole handshake and request.
+  routine state,"tlsNow",yes
+  i yes enterHost state
+    assemble state,"mov edi,1; mov rsi,rsp; mov eax,228; syscall; mov rax,[rsp+8]; xor edx,edx; mov ecx,1000000; div rcx; mov rcx,[rsp]; imul rcx,rcx,1000; add rax,rcx"
+    leaveHost state
+  -- Wait for a readable or writable descriptor using the remaining time.
+  routine state,"tlsPoll",yes
+  i yes enterHost state
+    assemble state,"mov [rsp],edi; mov [rsp+4],esi; call tlsNow; mov rdx,[tlsDeadline]; sub rdx,rax; jns near .wait; xor edx,edx; .wait: mov rdi,rsp; mov esi,1; mov eax,7; syscall"
+    leaveHost state
+  -- Translate SSL_ERROR_WANT_READ and WANT_WRITE to poll events.
+  routine state,"tlsRetry",yes
+  i yes enterHost state
+    map assemble state,~ ("mov esi,eax; mov rdi,[tlsSession]; call [SSL_get_error]; mov esi,1; cmp eax,2; je near .poll; mov esi,4; cmp eax,3; je near .poll; mov eax,-1; jmp near .end",".poll: mov edi,[tlsSocket]; call tlsPoll; .end:")
+    leaveHost state
+  -- Expose only a complete authenticated request. Polls with zero wait can resume partial TLS input.
+  routine state,"httpsGetCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+48]; mov [rax],err; mov rax,[rbp+32]; mov [rax],0; cmp [tlsListener],0; je near .end","cmp [tlsPhase],3; jne near .time; mov edi,403; xor esi,esi; call tlsRespond; jmp near .end",".time: mov rax,[rbp+16]; mov eax,[rax]; cmp eax,60000; ja near .end; mov [rsp],eax; call tlsNow; mov ecx,[rsp]; add rax,rcx; mov qword [tlsDeadline],rax","cmp [tlsPhase],2; je near .read; cmp [tlsPhase],1; je near .handshake","mov edi,[tlsListener]; dec edi; mov esi,1; call tlsPoll; test eax,eax; js near .end; je near .idle","mov edi,[tlsListener]; dec edi; xor esi,esi; xor edx,edx; mov ecx,526336; call [accept4]; test eax,eax; js near .end; mov [tlsSocket],eax","mov rdi,[tlsCtx]; call [SSL_new]; test rax,rax; jne near .session; mov edi,[tlsSocket]; mov eax,3; syscall; jmp near .end")
+    map assemble state,~ (".session: mov qword [tlsSession],rax; mov rdi,rax; mov esi,[tlsSocket]; call [SSL_set_fd]; cmp eax,1; jne near .bad; mov [tlsPhase],1",".handshake: call [ERR_clear_error]; mov rdi,[tlsSession]; call [SSL_accept]; cmp eax,1; je near .connected; call tlsRetry; test eax,eax; jg near .handshake; jmp near .wait",".connected: mov [tlsPhase],2; mov [tlsUsed],0",".read: call [ERR_clear_error]; mov rdi,[tlsSession]; mov esi,[tlsUsed]; mov edx,65536; sub edx,esi; jle near .long; lea rsi,[tlsHeaders+rsi]; call [SSL_read]; test eax,eax; jg near .chunk","call tlsRetry; test eax,eax; jg near .read; .wait: js near .bad; cmp [rsp],0; je near .idle; call tlsDrop; jmp near .idle",".chunk: mov edx,[tlsUsed]; lea rdi,[tlsHeaders+rdx]; add [tlsUsed],eax; mov edx,eax; xor esi,esi; call [memchr]; test rax,rax; jne near .malformed")
+    map assemble state,~ ("mov eax,[tlsUsed]; mov byte [tlsHeaders+rax],0; mov rdi,tlsHeaders; mov rsi,tlsBreak; call [strstr]; test rax,rax; je near .read; cmp byte [rax+4],0; jne near .malformed","call tlsParse; test eax,eax; jne near .reject; mov rdi,[tlsTarget]; call [strlen]; mov rcx,[rbp+40]; cmp eax,[rcx+16]; ja near .long; mov [rsp+8],eax","call tlsAuthenticate; test eax,eax; jne near .reject; mov rdi,[rbp+32]; mov rsi,[tlsTarget]; mov edx,[rsp+8]; mov [rdi],edx; xor ecx,ecx",".copy: cmp ecx,edx; jae near .ready; movzx eax,byte [rsi+rcx]; movzx eax,byte [charOf+rax]; mov [rdi+rcx*4+4],eax; inc ecx; jmp near .copy",".ready: mov [tlsPhase],3; mov rax,[rbp+48]; mov [rax],1; jmp near .end",".long: mov eax,414; jmp near .reject; .malformed: mov eax,400; .reject: mov edi,eax; xor esi,esi; call tlsRespond; test eax,eax; je near .end")
+    assemble state,".idle: mov rax,[rbp+48]; mov [rax],0; jmp near .end; .bad: call tlsDrop; .end:"
+    leaveHost state
+  -- One HTTP/1.1 origin-form GET per connection. Reject duplicate routing, identity or framing fields.
+  routine state,"tlsParse",yes
+  i yes enterHost state
+    map assemble state,~ ("mov qword [rsp],0; mov qword [rsp+8],0; mov rdi,tlsHeaders; mov rsi,tlsLine; call [strstr]; test rax,rax; je near .bad; mov byte [rax],0; add rax,2; mov [rsp+16],rax","cmp [tlsHeaders],542393671; jne near .method; mov rdi,tlsHeaders; add rdi,4; mov qword [tlsTarget],rdi; cmp byte [rdi],47; jne near .bad",".scan: movzx eax,byte [rdi]; cmp eax,32; je near .version; jb near .bad; cmp eax,127; jae near .bad; cmp eax,35; je near .bad; inc rdi; jmp near .scan",".version: mov byte [rdi],0; inc rdi; mov rsi,tlsVersion; call [strcmp]; test eax,eax; jne near .bad; mov rdi,[tlsTarget]; mov rsi,tlsPath; mov edx,[tlsPrefixLen]; call [strncmp]; test eax,eax; jne near .deny",".header: mov rdi,[rsp+16]; mov [rsp+24],rdi; mov rsi,tlsLine; call [strstr]; test rax,rax; je near .bad; cmp rax,[rsp+24]; je near .done; mov byte [rax],0; add rax,2; mov [rsp+16],rax")
+    map assemble state,~ ("mov rdi,[rsp+24]; mov rsi,tlsFieldChars; call [strspn]; test eax,eax; je near .bad; mov rdx,[rsp+24]; add rdx,rax; cmp byte [rdx],58; jne near .bad; mov byte [rdx],0",".space: inc rdx; cmp byte [rdx],32; je near .space; cmp byte [rdx],9; je near .space; mov [rsp+32],rdx",".value: movzx eax,byte [rdx]; test eax,eax; je near .check; cmp eax,32; jb near .bad; cmp eax,127; je near .bad; inc rdx; jmp near .value",".check: mov rdi,[rsp+24]; mov rsi,tlsHostField; call [strcasecmp]; test eax,eax; jne near .auth; cmp [rsp],0; jne near .bad; mov [rsp],1; mov rdi,[rsp+32]; mov rsi,tlsAuthority; call [strcasecmp]; test eax,eax; jne near .deny; jmp near .header",".auth: mov rdi,[rsp+24]; mov rsi,tlsAuthField; call [strcasecmp]; test eax,eax; jne near .coding; cmp qword [tlsAuth],0; jne near .bad; mov rax,[rsp+32]; mov qword [tlsAuth],rax; jmp near .header")
+    map assemble state,~ (".coding: mov rdi,[rsp+24]; mov rsi,tlsCodingField; call [strcasecmp]; test eax,eax; je near .bad; mov rdi,[rsp+24]; mov rsi,tlsLengthField; call [strcasecmp]; test eax,eax; jne near .header","cmp [rsp+8],0; jne near .bad; mov [rsp+8],1; mov rdx,[rsp+32]; cmp byte [rdx],48; jne near .bad; cmp byte [rdx+1],0; jne near .bad; jmp near .header",".done: cmp [rsp],1; jne near .bad; xor eax,eax; jmp near .end; .bad: mov eax,400; jmp near .end; .deny: mov eax,403; jmp near .end; .method: mov eax,405; .end:")
+    leaveHost state
+  -- Only an established Kerberos mechanism may publish a caller. Never request delegated credentials.
+  routine state,"tlsAuthenticate",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rdi,[tlsAuth]; test rdi,rdi; je near .ask; mov rsi,tlsScheme; mov edx,10; call [strncasecmp]; test eax,eax; jne near .ask","mov rdi,[tlsAuth]; add rdi,10; mov [rsp+48],rdi; mov rsi,tlsBase64; call [strspn]; cmp eax,4; jb near .deny; test eax,3; jne near .deny; mov rsi,[rsp+48]; cmp byte [rsi+rax],0; jne near .deny; mov [rsp+56],eax; mov edx,eax; mov rdi,tlsDecoded; call [EVP_DecodeBlock]; test eax,eax; jle near .deny","mov rsi,[rsp+48]; mov ecx,[rsp+56]; cmp byte [rsi+rcx-1],61; jne near .input; dec eax; cmp byte [rsi+rcx-2],61; jne near .input; dec eax",".input: mov qword [tlsInput],rax; mov rax,tlsDecoded; mov qword [tlsInput+8],rax")
+    map assemble state,~ ("mov rdi,tlsMinor; mov rsi,tlsContext; mov rdx,[tlsCred]; mov rcx,tlsInput; mov r8,tlsBindings; mov r9,tlsCaller; mov rax,tlsMechanism; mov [rsp],rax; mov rax,tlsOutput; mov [rsp+8],rax; mov qword [rsp+16],0; mov qword [rsp+24],0; mov qword [rsp+32],0","call [gss_accept_sec_context]; test eax,eax; jne near .deny; cmp qword [tlsCaller],0; je near .deny; mov rdi,[tlsMechanism]; test rdi,rdi; je near .deny; mov rsi,tlsOid; call [gss_oid_equal]; test eax,eax; je near .deny")
+    -- Include the final server token on the application reply for mutual authentication.
+    map assemble state,~ ("mov rdx,[tlsOutput]; test rdx,rdx; je near .ok; cmp rdx,48000; ja near .deny; mov rdi,tlsEncoded; mov rsi,[tlsOutput+8]; call [EVP_EncodeBlock]; test eax,eax; jle near .deny","mov rdi,tlsChallenge; mov esi,65544; mov rdx,tlsProof; mov rcx,tlsEncoded; xor eax,eax; call [snprintf]; cmp eax,65544; jae near .deny",".ok: xor eax,eax; jmp near .end; .ask: mov eax,401; jmp near .end; .deny: mov eax,403; .end:")
+    leaveHost state
+  -- Map the authenticated name using Kerberos local-name policy, then query NSS including the primary group.
+  routine state,"callerInGroupCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+32]; mov [rax],err; cmp [tlsPhase],3; jne near .end; cmp qword [tlsCaller],0; je near .end","mov rcx,[rbp+16]; call fileName; test rax,rax; je near .end; mov rdi,rax; call [strlen]; mov rdx,[rbp+16]; cmp eax,[rdx]; jne near .end; mov rdi,nameRoom; call [getgrnam]; test rax,rax; je near .end; mov eax,[rax+16]; mov [rsp+8],eax","mov rdi,tlsMinor; mov rsi,[tlsCaller]; mov rdx,[tlsMechanism]; mov rcx,tlsLocal; call [gss_localname]; test eax,eax; jne near .end","mov rcx,[tlsLocal]; test rcx,rcx; je near .release; cmp rcx,1023; ja near .release; mov rsi,[tlsLocal+8]; xor eax,eax",".copy: mov dl,byte [rsi+rax]; test dl,dl; je near .release; mov byte [nameRoom+rax],dl; inc eax; cmp eax,ecx; jb near .copy; mov byte [nameRoom+rax],0")
+    map assemble state,~ ("mov rdi,nameRoom; call [getpwnam]; test rax,rax; je near .release; mov esi,[rax+20]; mov rdi,nameRoom; mov rdx,tlsGroups; mov rcx,rsp; mov [rsp],65536; call [getgrouplist]; cmp eax,65536; ja near .release","mov edx,[rsp+8]; xor ecx,ecx; .check: dec eax; js near .store; cmp [tlsGroups+rax*4],edx; jne near .check; inc ecx; .store: mov rax,[rbp+32]; mov [rax],ecx",".release: mov rdi,tlsMinor; mov rsi,tlsLocal; call [gss_release_buffer]; .end:")
+    leaveHost state
+  -- A reply consumes the pending request even if validation or transmission fails.
+  routine state,"httpsReplyCommand",yes
+  i yes enterHost state
+    assemble state,"mov rax,[rbp+48]; mov [rax],0; cmp [tlsPhase],3; jne near .end; mov rax,[rbp+16]; mov edi,[rax]; mov rsi,[rbp+32]; call tlsRespond; mov rcx,[rbp+48]; mov [rcx],eax; .end:"
+    leaveHost state
+  -- Build a bounded HTTP response. Only the server's own GSS output can supply authentication headers.
+  routine state,"tlsRespond",yes
+  i yes enterHost state
+    map assemble state,~ ("mov [rsp],edi; mov [rsp+8],rsi; mov [rsp+16],0; sub edi,200; cmp edi,399; ja near .drop; xor r8d,r8d; cmp rsi,2; jb near .header; mov ecx,[rsi]; cmp ecx,65536; ja near .drop",".count: dec ecx; js near .header; cmp [rsi+rcx*4+4],err; jge near .count; inc r8d; jmp near .count",".header: mov ecx,[rsp]; mov r9,tlsChallenge; cmp ecx,401; jne near .format; cmp byte [tlsChallenge],0; jne near .format; mov r9,tlsAsk",".format: mov rdi,tlsResponse; mov esi,66048; mov rdx,tlsFormat; xor eax,eax; call [snprintf]; cmp eax,66048; jae near .drop","mov rsi,[rsp+8]; cmp rsi,2; jb near .send; xor ecx,ecx; .byte: cmp ecx,[rsi]; jae near .send; mov edx,[rsi+rcx*4+4]; inc ecx; cmp edx,err; jge near .byte; movzx edx,dl; mov dl,byte [asciiOf+rdx]; mov byte [tlsResponse+rax],dl; inc eax; jmp near .byte",".send: mov [rsp+20],eax; call tlsNow; add rax,5000; mov qword [tlsDeadline],rax")
+    map assemble state,~ (".write: call [ERR_clear_error]; mov rdi,[tlsSession]; mov rsi,tlsResponse; mov edx,[rsp+20]; call [SSL_write]; cmp eax,[rsp+20]; je near .ok; call tlsRetry; test eax,eax; jg near .write; jmp near .drop",".ok: mov [rsp+16],1; mov rdi,[tlsSession]; call [SSL_shutdown]; .drop: call tlsDrop; mov eax,[rsp+16]")
+    leaveHost state
+  -- RFC 5929 tls-server-end-point for clients that supply GSS channel bindings.
+  routine state,"tlsBindCertificate",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rdi,[tlsCtx]; call [SSL_CTX_get0_certificate]; test rax,rax; je near .fail; mov [rsp+32],rax","mov rdi,rax; mov rsi,rsp; lea rdx,[rsp+4]; lea rcx,[rsp+8]; lea r8,[rsp+12]; call [X509_get_signature_info]; test eax,eax; je near .fallback","mov edi,[rsp]; cmp edi,64; je near .fallback; cmp edi,4; je near .fallback; test edi,edi; je near .fallback; call [OBJ_nid2sn]; test rax,rax; je near .fail; mov rdi,rax; call [EVP_get_digestbyname]; jmp near .digest",".fallback: call [EVP_sha256]; .digest: test rax,rax; je near .fail; mov [rsp+40],rax")
+    map assemble state,~ ("mov rdi,tlsEndpoint; mov rsi,tlsLabel; call [strcpy]; mov rdi,[rsp+32]; mov rsi,[rsp+40]; mov rdx,tlsEndpoint; add rdx,21; lea rcx,[rsp+16]; call [X509_digest]; cmp eax,1; jne near .fail","mov edx,[rsp+16]; add edx,21; mov qword [tlsBindings+48],rdx; mov rax,tlsEndpoint; mov qword [tlsBindings+56],rax; mov eax,1; jmp near .end; .fail: xor eax,eax; .end:")
+    leaveHost state
+linuxServices state::compiler:
+  s yes#bool
+  -- Windows identity commands require a Windows access token.
+  routine state,"windowsAccountCommand",yes
+  assemble:yes state,"mov rax,[rsp+8]; mov [rax],0; ret"
+  routine state,"inGroupCommand",yes
+  assemble:yes state,"mov rax,[rsp+24]; mov [rax],err; ret"
+  linuxHttps state
+  routine state,"authRequestCommand",yes
+  assemble:yes state,"mov rax,[rsp+88]; mov [rax],0; mov rax,[rsp+104]; mov [rax],err; ret"
+  routine state,"readImageCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+48]; mov [rax],0; mov rcx,[rbp+16]; call fileName; mov rdi,rax; mov rax,[rbp+32]; mov [rax],0; test rdi,rdi; je near .end","xor esi,esi; call [gdk_pixbuf_new_from_file]; test rax,rax; je near .end; mov [rsp],rax; mov rdi,rax; call [gdk_pixbuf_get_width]; mov [rsp+8],eax","mov rdi,[rsp]; call [gdk_pixbuf_get_height]; mov [rsp+12],eax; mov rdx,[rbp+40]; cmp eax,[rdx+16]; ja near .free; mov rdx,[rdx+24]; mov eax,[rsp+8]; cmp eax,[rdx+16]; ja near .free; mov eax,[rdx+8]; mov [rsp+16],eax","mov rdi,[rsp]; call [gdk_pixbuf_get_n_channels]; cmp eax,3; jb near .free; cmp eax,4; ja near .free; mov [rsp+20],eax; mov rdi,[rsp]; call [gdk_pixbuf_get_rowstride]; mov [rsp+24],eax","mov rdi,[rsp]; call [gdk_pixbuf_read_pixels]; mov rsi,rax; mov rdi,[rbp+32]; mov r8d,[rsp+12]; mov [rdi],r8d; add rdi,4; mov r9d,[rsp+8]; mov r10d,[rsp+20]")
+    map assemble state,~ (".row: mov [rdi],r9d; mov rdx,rsi; xor ecx,ecx; .pixel: mov eax,null; cmp r10d,4; jne .rgb; cmp byte [rdx+3],0; je .store",".rgb: movzx eax,byte [rdx]; shl eax,8; mov al,byte [rdx+1]; shl eax,8; mov al,byte [rdx+2]; .store: mov [rdi+rcx*4+4],eax; add rdx,r10; inc ecx; cmp ecx,r9d; jl .pixel","mov eax,[rsp+24]; add rsi,rax; mov eax,[rsp+16]; add rdi,rax; dec r8d; jne near .row; mov rax,[rbp+48]; mov [rax],1; .free: mov rdi,[rsp]; call [g_object_unref]; .end:")
+    leaveHost state
+  routine state,"webRequestCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("sub rsp,128; xor ecx,ecx; .clear: mov qword [rsp+rcx*8],0; inc ecx; cmp ecx,11; jl .clear","mov rax,[rbp+112]; mov [rax],0; mov rax,[rbp+128]; mov [rax],err; mov qword [rsp+72],0; lea rax,[rbp+112]; mov [rsp+72],rax","xor ecx,ecx; .arg: mov [rsp+88],ecx; mov eax,ecx; shl eax,4; mov rdi,[rbp+rax+16]; call linuxText; test rax,rax; je near .done; mov ecx,[rsp+88]; mov [rsp+rcx*8],rax; inc ecx; cmp ecx,6; jl .arg","mov rdi,[rsp+8]; mov rsi,httpPlain; call [strcmp]; test eax,eax; je .host; mov rdi,[rsp+8]; mov rsi,httpSecure; call [strcmp]; test eax,eax; jne near .done",".host: mov rdi,[rsp+16]; cmp byte [rdi],0; je near .done; mov rsi,forbiddenHost; call [strpbrk]; test rax,rax; jne near .done; mov rdi,[rsp+24]; cmp byte [rdi],47; jne near .done","mov rdi,[rsp]; cmp byte [rdi],0; je near .done; mov rsi,forbiddenMethod; call [strpbrk]; test rax,rax; jne near .done")
+    map assemble state,~ ("lea rdi,[rsp+48]; mov rsi,urlPattern; mov rdx,[rsp+8]; mov rcx,[rsp+16]; mov r8,[rsp+24]; xor eax,eax; call [asprintf]; test eax,eax; js near .done","mov rax,[rsp+32]; mov [rsp+96],rax; .header: lea rdi,[rsp+96]; mov rsi,newlineByte; call [strsep]; test rax,rax; je .init; cmp byte [rax],0; je .header; mov [rsp+104],rax; mov rdi,rax; mov esi,58; call [strchr]; test rax,rax; je near .done","mov rdi,[rsp+56]; mov rsi,[rsp+104]; call [curl_slist_append]; test rax,rax; je near .done; mov [rsp+56],rax; jmp .header",".init: call [curl_easy_init]; test rax,rax; je near .done; mov [rsp+64],rax","mov rdi,[rsp+64]; mov esi,10002; mov rdx,[rsp+48]; xor eax,eax; call [curl_easy_setopt]; test eax,eax; jne near .done","mov rdi,[rsp+64]; mov esi,10036; mov rdx,[rsp]; xor eax,eax; call [curl_easy_setopt]; test eax,eax; jne near .done")
+    map assemble state,~ ("mov rdi,[rsp+64]; mov esi,13; mov rdx,30; xor eax,eax; call [curl_easy_setopt]; test eax,eax; jne near .done","mov rdi,[rsp+64]; mov esi,10023; mov rdx,[rsp+56]; xor eax,eax; call [curl_easy_setopt]; test eax,eax; jne near .done","mov rdi,[rsp+64]; mov esi,20011; mov rdx,linuxReceive; xor eax,eax; call [curl_easy_setopt]; test eax,eax; jne near .done","mov rdi,[rsp+64]; mov esi,10001; mov rdx,[rsp+72]; xor eax,eax; call [curl_easy_setopt]; test eax,eax; jne near .done","mov rdx,[rsp+40]; cmp byte [rdx],0; je .send; mov rdi,[rsp+64]; mov esi,10015; xor eax,eax; call [curl_easy_setopt]; test eax,eax; jne .done",".send: mov rdi,[rsp+64]; call [curl_easy_perform]; test eax,eax; jne .done; mov rdi,[rsp+64]; mov esi,2097154; lea rdx,[rsp+80]; xor eax,eax; call [curl_easy_getinfo]; test eax,eax; jne .done; mov eax,[rsp+80]; mov rcx,[rbp+128]; mov [rcx],eax")
+    assemble state,".done: mov rdi,[rsp+64]; test rdi,rdi; je .headers; call [curl_easy_cleanup]; .headers: mov rdi,[rsp+56]; call [curl_slist_free_all]; xor ecx,ecx; .cleanup: mov [rsp+88],ecx; mov rdi,[rsp+rcx*8]; call [free]; mov ecx,[rsp+88]; inc ecx; cmp ecx,7; jl .cleanup; add rsp,128"
+    leaveHost state
+  -- libcurl supplies the data pointer, size, count and destination argument pair.
+  routine state,"linuxReceive",yes
+  i yes map assemble state,~ ("mov rax,rsi; imul rax,rdx; mov rdx,[rcx]; mov rsi,[rcx+8]; mov r8d,[rsi+16]; mov r9d,[rdx]; xor ecx,ecx",".byte: cmp rcx,rax; jae .end; cmp r9d,r8d; jae .full; movzx r10d,byte [rdi+rcx]; movzx r10d,byte [charOf+r10]; mov [rdx+r9*4+4],r10d; inc r9d; inc rcx; jmp .byte; .full: xor eax,eax; .end: mov [rdx],r9d; ret")
+  -- Allocate a zero-terminated byte string for the host. The caller releases it.
+  routine state,"linuxText",yes
+  i yes map assemble state,~ ("push rbp; mov rbp,rsp; sub rsp,16; mov [rsp],rdi; xor eax,eax; cmp rdi,2; jb .size; mov eax,[rdi]; .size: mov [rsp+8],eax; lea rdi,[rax+1]; call [malloc]; test rax,rax; je .done","mov rdi,[rsp]; mov ecx,[rsp+8]; xor edx,edx; .next: dec ecx; js .end; add rdi,4; mov esi,[rdi]; cmp esi,255; ja .next; movzx r8d,byte [asciiOf+rsi]; mov byte [rax+rdx],r8b; inc edx; jmp .next; .end: mov byte [rax+rdx],0; .done: leave; ret")
+  routine state,"selectPathCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rcx,[rbp+16]; call fileName; mov [rsp],rax; mov rax,[rbp+32]; mov [rax],0; xor edi,edi; xor esi,esi; call [gtk_init_check]; test eax,eax; je near .end","mov rdi,saveTitle; xor esi,esi; mov edx,1; mov rcx,saveTitle; mov r8,cancelTitle; call [gtk_file_chooser_native_new]; test rax,rax; je near .end; mov [rsp+8],rax; mov rdi,rax; mov esi,1; call [gtk_file_chooser_set_do_overwrite_confirmation]","cmp qword [rsp],0; je .show; mov rdi,[rsp+8]; mov rsi,[rsp]; call [gtk_file_chooser_set_current_name]; .show: mov rdi,[rsp+8]; call [gtk_native_dialog_run]; cmp eax,-3; jne near .close","mov rdi,[rsp+8]; call [gtk_file_chooser_get_filename]; test rax,rax; je .close; mov rdi,rax; mov rdx,[rbp+32]; mov rsi,[rbp+40]; xor ecx,ecx; .copy: movzx eax,byte [rdi+rcx]; test eax,eax; je .done; cmp ecx,[rsi+16]; jae .free; movzx eax,byte [charOf+rax]; mov [rdx+rcx*4+4],eax; inc ecx; jmp .copy")
+    assemble state,".done: mov [rdx],ecx; .free: call [g_free]; .close: mov rdi,[rsp+8]; call [g_object_unref]; .end:"
+    leaveHost state
+  routine state,"printCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+32]; mov [rax],0; mov rdi,[rbp+16]; call linuxText; test rax,rax; je near .end; mov [rsp+48],rax; cmp byte [rax],0; je .free","mov rdi,rax; mov rsi,-1; call [g_utf8_make_valid]; mov [rsp],rax; mov qword [rsp+8],0; mov qword [rsp+16],0; mov rdi,rsp; call printLinux; mov rcx,[rbp+32]; mov [rcx],eax; mov rdi,[rsp]; call [g_free]; mov rdi,[rsp+16]; test rdi,rdi; je .free; call [g_object_unref]",".free: mov rdi,[rsp+48]; call [free]; .end:")
+    leaveHost state
+  routine state,"pictureCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+32]; mov [rax],0; mov rsi,[rbp+16]; cmp rsi,2; jb near .end; mov rcx,[rbp+24]; mov rcx,[rcx+24]; mov ecx,[rcx+8]; mov [rsp+48],ecx; mov edx,[rsi]; mov [rsp+32],edx; add rsi,4; xor eax,eax",".width: dec edx; js .ready; cmp eax,[rsi]; cmovl eax,[rsi]; add rsi,rcx; jmp .width; .ready: test eax,eax; je near .end; mov [rsp+28],eax; mov ecx,eax; mov r8d,[rsp+32]; xor edi,edi; xor esi,esi; mov edx,8; call [gdk_pixbuf_new]; test rax,rax; je near .end","mov qword [rsp],0; mov [rsp+8],rax; mov rdi,rax; mov esi,-1; call [gdk_pixbuf_fill]; mov rdi,[rsp+8]; call [gdk_pixbuf_get_rowstride]; mov [rsp+52],eax; mov rdi,[rsp+8]; call [gdk_pixbuf_get_pixels]; mov rsi,[rbp+16]; mov r9d,[rsi]; add rsi,4")
+    map assemble state,~ (".row: mov rdi,rax; xor ecx,ecx; .pixel: cmp ecx,[rsi]; jge .line; mov edx,[rsi+rcx*4+4]; cmp edx,null; je .next; mov byte [rdi+2],dl; shr edx,8; mov byte [rdi+1],dl; shr edx,8; mov byte [rdi],dl; .next: inc ecx; add rdi,3; jmp .pixel",".line: mov edx,[rsp+52]; add rax,rdx; mov edx,[rsp+48]; add rsi,rdx; dec r9d; jne .row; mov rdi,rsp; call printLinux; mov rcx,[rbp+32]; mov [rcx],eax; mov rdi,[rsp+8]; call [g_object_unref]; .end:")
+    leaveHost state
+  -- The synchronous print dialog owns the callbacks until it returns.
+  routine state,"printLinux",yes
+  i yes enterHost state
+    map assemble state,~ ("mov [rsp],rdi; xor edi,edi; xor esi,esi; call [gtk_init_check]; test eax,eax; je near .end; call [gtk_print_operation_new]; mov [rsp+8],rax","mov rdi,rax; mov rsi,beginSignal; mov rdx,paginateLinux; mov rcx,[rsp]; xor r8d,r8d; xor r9d,r9d; call [g_signal_connect_data]","mov rdi,[rsp+8]; mov rsi,drawSignal; mov rdx,pageLinux; mov rcx,[rsp]; xor r8d,r8d; xor r9d,r9d; call [g_signal_connect_data]","mov rdi,[rsp+8]; xor esi,esi; xor edx,edx; xor ecx,ecx; call [gtk_print_operation_run]; mov [rsp+16],eax; mov rdi,[rsp+8]; call [g_object_unref]; xor eax,eax; cmp [rsp+16],1; sete al; .end:")
+    leaveHost state
+  routine state,"paginateLinux",yes
+  i yes enterHost state
+    map assemble state,~ ("mov [rsp],rdi; mov [rsp+8],rsi; mov [rsp+16],rdx; mov esi,1; cmp qword [rdx],0; je near .set; mov rdi,[rsp+8]; call [gtk_print_context_create_pango_layout]; mov rcx,[rsp+16]; mov [rcx+16],rax; mov [rsp+24],rax","mov rdi,rax; mov rsi,[rcx]; mov edx,-1; call [pango_layout_set_text]; mov rdi,[rsp+8]; call [gtk_print_context_get_width]; cvttsd2si esi,xmm0; shl esi,10; mov rdi,[rsp+24]; call [pango_layout_set_width]; mov rdi,[rsp+24]; mov esi,2; call [pango_layout_set_wrap]","mov rdi,[rsp+24]; xor esi,esi; lea rdx,[rsp+32]; call [pango_layout_get_pixel_size]; mov rdi,[rsp+8]; call [gtk_print_context_get_height]; cvttsd2si ecx,xmm0; mov esi,1; test ecx,ecx; jle .set; mov rdx,[rsp+16]; mov [rdx+24],ecx; mov eax,[rsp+32]; dec eax; xor edx,edx; div ecx; add esi,eax",".set: mov rdi,[rsp]; call [gtk_print_operation_set_n_pages]")
+    leaveHost state
+  routine state,"pageLinux",yes
+  i yes enterHost state
+    map assemble state,~ ("mov [rsp],rcx; mov [rsp+8],rsi; mov [rsp+16],edx; mov rdi,rsi; call [gtk_print_context_get_cairo_context]; mov [rsp+24],rax; mov rcx,[rsp]; cmp qword [rcx],0; je .image","mov eax,[rsp+16]; mov edx,[rcx+24]; imul eax,edx; neg eax; cvtsi2sd xmm1,eax; xorps xmm0,xmm0; mov rdi,[rsp+24]; call [cairo_translate]; mov rdi,[rsp+24]; mov rsi,[rsp]; mov rsi,[rsi+16]; call [pango_cairo_show_layout]; jmp near .end",".image: mov rdi,[rsp+8]; call [gtk_print_context_get_width]; mov rax,[rsp]; mov ecx,[rax+28]; cvtsi2sd xmm1,ecx; divsd xmm0,xmm1; movsd [rsp+32],xmm0; mov rdi,[rsp+8]; call [gtk_print_context_get_height]; mov rax,[rsp]; mov ecx,[rax+32]; cvtsi2sd xmm1,ecx; divsd xmm0,xmm1")
+    assemble state,"movsd xmm1,[rsp+32]; ucomisd xmm0,xmm1; jbe .scale; movaps xmm0,xmm1; .scale: movaps xmm1,xmm0; mov rdi,[rsp+24]; call [cairo_scale]; mov rdi,[rsp+24]; mov rsi,[rsp]; mov rsi,[rsi+8]; xorps xmm0,xmm0; xorps xmm1,xmm1; call [gdk_cairo_set_source_pixbuf]; mov rdi,[rsp+24]; call [cairo_paint]; .end:"
+    leaveHost state
+  routine state,"gCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+32]; mov eax,[rax]; dec eax; cmp eax,9999; ja near .size; inc eax; mov [rsp+40],eax; mov rax,[rbp+48]; mov eax,[rax]; dec eax; cmp eax,9999; ja near .size; inc eax; mov [rsp+44],eax","cmp qword [displayX],0; jne .ready; xor edi,edi; call [XOpenDisplay]; test rax,rax; je near .failed; mov qword [displayX],rax",".ready: mov rdi,[displayX]; call [XDefaultScreen]; mov [rsp+48],eax; mov rdi,[displayX]; mov esi,eax; call [XDefaultDepth]; mov [rsp+52],eax; mov rdi,[displayX]; mov esi,[rsp+48]; call [XDefaultVisual]; mov [rsp+56],rax","mov edi,[rsp+40]; mov eax,[rsp+44]; imul edi,eax; mov esi,4; call [calloc]; test rax,rax; je near .failed; mov [rsp+64],rax")
+    map assemble state,~ ("mov r9,rax; mov rdi,[displayX]; mov rsi,[rsp+56]; mov edx,[rsp+52]; mov ecx,2; xor r8d,r8d; mov eax,[rsp+40]; mov [rsp],rax; mov eax,[rsp+44]; mov [rsp+8],rax; mov qword [rsp+16],32; mov qword [rsp+24],0; call [XCreateImage]","test rax,rax; je near .discard; cmp [rax+48],32; jne near .format; mov [rsp+72],rax; cmp qword [win],0; je .open; mov rdi,[displayX]; mov rsi,[win]; call [XDestroyWindow]; mov rdi,[frameX]; call [XDestroyImage]",".open: mov rax,[rsp+72]; mov qword [frameX],rax; mov rax,[rsp+64]; mov qword [bufferX],rax; mov rdi,[displayX]; mov esi,[rsp+48]; call [XDefaultGC]; mov qword [contextX],rax; mov rdi,[displayX]; mov esi,[rsp+48]; call [XRootWindow]")
+    map assemble state,~ ("mov rsi,rax; mov rdi,[displayX]; xor edx,edx; xor ecx,ecx; mov r8d,[rsp+40]; mov r9d,[rsp+44]; mov [winWide],r8d; mov [winHigh],r9d; mov qword [rsp],0; mov qword [rsp+8],0; mov qword [rsp+16],0; call [XCreateSimpleWindow]; mov qword [win],rax","mov rcx,[rbp+16]; call fileName; mov rdi,[displayX]; mov rsi,[win]; mov rdx,nameRoom; call [XStoreName]; mov rdi,[displayX]; mov rsi,deleteName; xor edx,edx; call [XInternAtom]; mov qword [deleteX],rax","mov rdi,[displayX]; mov rsi,[win]; mov rdx,deleteX; mov ecx,1; call [XSetWMProtocols]; mov rdi,[displayX]; mov rsi,[win]; mov edx,32773; call [XSelectInput]; mov rdi,[displayX]; mov rsi,[win]; call [XMapWindow]; mov rax,pumpX; mov qword [pump],rax; mov rdi,[displayX]; call [XFlush]; jmp near .end")
+    assemble state,".format: mov rdi,rax; call [XDestroyImage]; jmp .failed; .discard: mov rdi,[rsp+64]; call [free]; .failed: mov rcx,windowWords; call printError; jmp .end; .size: mov rcx,sizeWords; call printError; .end:"
+    leaveHost state
+  routine state,"presentX",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rdi,[displayX]; mov rsi,[win]; mov rdx,[contextX]; mov rcx,[frameX]; xor r8d,r8d; xor r9d,r9d; mov qword [rsp],0; mov qword [rsp+8],0; mov eax,[winWide]; mov [rsp+16],rax; mov eax,[winHigh]; mov [rsp+24],rax; call [XPutImage]; mov rdi,[displayX]; call [XFlush]")
+    leaveHost state
+  routine state,"pumpX",yes
+  i yes enterHost state
+    map assemble state,~ ("cmp qword [win],0; je near .end; .next: mov rdi,[displayX]; call [XPending]; test eax,eax; je near .end; mov rdi,[displayX]; mov rsi,eventX; call [XNextEvent]; mov rax,[eventX+32]; cmp rax,[win]; jne .next","mov eax,[eventX]; cmp eax,12; jne .close; call presentX; jmp .next; .close: cmp eax,33; jne .button; mov rax,[eventX+56]; cmp rax,[deleteX]; jne .next; xor edi,edi; mov eax,60; syscall",".button: cmp eax,4; jne .key; mov [winFree],0; jmp near .next; .key: cmp eax,2; jne near .next; mov rdi,[displayX]; mov esi,65307; call [XKeysymToKeycode]; movzx eax,al; cmp eax,[eventX+84]; jne near .next; mov [winFree],1; jmp near .next; .end:")
+    leaveHost state
+  routine state,"dCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("cmp qword [win],0; jne .draw; mov rcx,drawWords; call printError; jmp near .end; .draw: call pumpX; mov rsi,[rbp+16]; cmp rsi,2; jb near .end; mov rax,[rbp+24]; mov rax,[rax+24]; mov r8d,[rax+8]; mov r9d,[rsi]; cmp r9d,[winHigh]; cmovg r9d,[winHigh]; add rsi,4; mov rdi,[bufferX]; mov r10d,[winWide]",".row: dec r9d; js .show; mov edx,[rsi]; cmp edx,r10d; cmovg edx,r10d; xor ecx,ecx; .pixel: cmp ecx,edx; jge .next; mov eax,[rsi+rcx*4+4]; cmp eax,null; je .skip; mov [rdi+rcx*4],eax; .skip: inc ecx; jmp .pixel; .next: add rsi,r8; lea rdi,[rdi+r10*4]; jmp .row; .show: call presentX; .end:")
+    leaveHost state
+  routine state,"focusX",yes
+  i yes enterHost state
+    map assemble state,~ ("xor eax,eax; cmp qword [win],0; je .end; call pumpX; mov rdi,[displayX]; mov rsi,rsp; lea rdx,[rsp+8]; call [XGetInputFocus]; mov rax,[rsp]; cmp rax,[win]; sete al; movzx eax,al; .end:")
+    leaveHost state
+  routine state,"hCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+32]; mov [rax],0; call focusX; test eax,eax; je near .end; mov rcx,[rbp+16]; call fileName; test rax,rax; je near .end; movzx esi,byte [rax]; cmp byte [rax+1],0; je .query","mov rdx,keyX; .next: cmp byte [rdx],0; je near .end; mov rdi,nameRoom; .match: mov al,byte [rdx]; inc rdx; cmp al,byte [rdi]; jne .miss; inc rdi; test al,al; jne .match; movzx esi,byte [rdx]; cmp esi,32; je .query; add esi,65280; jmp .query",".miss: test al,al; je .skip; mov al,byte [rdx]; inc rdx; jmp .miss; .skip: inc rdx; jmp .next",".query: mov rdi,[displayX]; call [XKeysymToKeycode]; mov [rsp],al; mov rdi,[displayX]; mov rsi,heldX; call [XQueryKeymap]; movzx ecx,byte [rsp]; mov eax,ecx; shr eax,3; and ecx,7; movzx eax,byte [heldX+rax]; shr eax,cl; and eax,1; mov rdx,[rbp+32]; mov [rdx],eax; .end:")
+    leaveHost state
+  routine state,"mCommand",yes
+  i yes enterHost state
+    map assemble state,~ ("mov rax,[rbp+16]; mov [rax],0; mov rax,[rbp+32]; mov [rax],0; mov rax,[rbp+48]; mov [rax],0; call focusX; test eax,eax; je near .away; cmp [winFree],0; jne near .away","mov rdi,[displayX]; mov rsi,[win]; lea rdx,[rsp+32]; lea rcx,[rsp+40]; lea r8,[rsp+48]; lea r9,[rsp+52]; lea rax,[rsp+56]; mov [rsp],rax; add rax,4; mov [rsp+8],rax; add rax,4; mov [rsp+16],rax; call [XQueryPointer]; test eax,eax; je near .away","mov eax,[rsp+64]; shr eax,8; and eax,1; mov rcx,[rbp+48]; mov [rcx],eax; mov edx,[winWide]; shr edx,1; mov ecx,[winHigh]; shr ecx,1; cmp [winHolds],0; je .warp; mov eax,[rsp+56]; sub eax,edx; mov rsi,[rbp+16]; mov [rsi],eax; mov eax,[rsp+60]; sub eax,ecx; mov rsi,[rbp+32]; mov [rsi],eax",".warp: mov [winHolds],1; mov qword [rsp],0; mov [rsp+8],rdx; mov [rsp+16],rcx; mov rdi,[displayX]; xor esi,esi; mov rdx,[win]; xor ecx,ecx; xor r8d,r8d; xor r9d,r9d; call [XWarpPointer]; jmp .end; .away: mov [winHolds],0; .end:")
+    leaveHost state
 makeExe state::compiler:  --| puts everything together into a Windows program, in state.file
   s codeSize=state.code.len,dataSize,dataRoom,infoRoom,movesRoom,codeSpace=state.code.len,dataSpace,infoSpace,movesSpace#int,dataStart,infoStart,movesStart,importStart,importSize,place=512#int
   addImports state,importStart,importSize
@@ -6489,7 +6957,7 @@ findMain state::compiler,main::int:  --| finds main, and fails if something is w
   pointAt state,state.lines[state.subs[main].line]
   i state.subs[main].limit!="" fail state,"main can't have a limit"
   checkMain state,state.subs[main]
-compile state::compiler:  --| turns everything into a Windows program, in state.file
+compile state::compiler,linux::bool:  --| builds the selected target in state.file
   s last#int
   findMain state,main#int
   HALT:state.failed
@@ -6517,7 +6985,7 @@ compile state::compiler:  --| turns everything into a Windows program, in state.
   planSubs state
   narrowArguments state
   findLoose state
-  findForks state
+  findForks:linux=false state
   foreach sub in state.subs:
     HALT:state.failed
     i sub.isPlanned giveRegisters state,sub  -- the rest never gets called
@@ -6528,9 +6996,11 @@ compile state::compiler:  --| turns everything into a Windows program, in state.
   HALT:state.failed
   i state.firstTest!=null addTests state
   e addMain state,state.subs[main]
-  addRoutines state
+  linuxStart:linux state
+  addRoutines state,linux
   addTypes state
-  makeExe state
+  i linux makeLinux state
+  e makeExe state
 -- ---------- what a program costs ----------
 addSteps state::compiler,count::float:  --| adds steps to the line being worked on
   i state.isCounting addCount state,state.costs[state.at],count
@@ -7232,8 +7702,16 @@ addFrom state::compiler,dll::[char],names::[char]:
     findWord state,name,key,place
     s label=state.asmWords[place].number
     s:state.asmWords[place].isUsed&state.labels[label].place<0 state.imports[state.imports.len]=(dll,name,label)
-addRoutines state::compiler 100:  --| adds every routine the program uses, and then the ones those use
-  s state.addedAny=false
+addRoutines state::compiler,linux::bool 100:  --| adds every routine the program uses, and then the ones those use
+  s yes#bool,state.addedAny=false
+  routine state,"linuxHostCommand",yes
+  i yes i linux assemble state,"mov rax,[rsp+8]; mov [rax],1; ret"
+    e assemble state,"mov rax,[rsp+8]; mov [rax],0; ret"
+  i linux linuxFiles state
+    linuxServices state
+  e windowsFiles state
+    routine state,"writeProgramCommand",yes
+    assemble:yes state,"jmp writeFileCommand"
   addPlaceRoutines state
   addMathRoutines state
   addTextRoutines state
@@ -7245,9 +7723,11 @@ addRoutines state::compiler 100:  --| adds every routine the program uses, and t
   addDialogRoutines state
   addCommandRoutines state
   addWindowRoutines state
-  i state.addedAny addRoutines state
+  i state.addedAny addRoutines state,linux
     HALT
   addRemembered state
+  i linux linuxImports state
+  e windowsImports state
 -- arrays, types and memory
 -- Routines get what they need in rcx, rdx, r8 and r9, and give an answer back in rax. A type is
 -- laid out like addTypes says. An array is how many items it has, then the items.
@@ -7295,10 +7775,6 @@ addPlaceRoutines state::compiler:
   i yes i state.usesCores assemble state,"call memoryOf"
     e assemble state,"mov r9,block"
     assemble state,"add rcx,7; and rcx,-8; mov rdx,[r9]; sub [rdx+8],rcx; jne .end; cmp qword [rdx],0; je .end; mov rax,[rdx]; mov [r9],rax; mov rcx,[r9+8]; mov [r9+8],rdx; test rcx,rcx; jne freeMemory; .end: ret"
-  routine state,"getMemory",yes
-  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; mov [rbp-8],rcx; call [GetProcessHeap]; mov rcx,rax; xor edx,edx; mov r8,[rbp-8]; call [HeapAlloc]; leave; ret"
-  routine state,"freeMemory",yes
-  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; mov [rbp-8],rcx; call [GetProcessHeap]; mov rcx,rax; xor edx,edx; mov r8,[rbp-8]; call [HeapFree]; leave; ret"
   addCoreRoutines state
   routine state,"outOfMemory",yes
   assemble:yes state,"mov rcx,memoryWords; jmp skipped"
@@ -7426,15 +7902,6 @@ addPrintRoutines state::compiler:  --| w, and everything else that shows text
     assemble state,"mov ecx,-12; call [GetStdHandle]; mov rcx,rax; mov rdx,[rsp+48]; mov r8d,[rsp+56]; lea r9,[rsp+40]; mov qword [rsp+32],0; call [WriteFile]; leave; ret"
 addFileRoutines state::compiler:  --| files, typed lines, and the words after the program's name
   s yes#bool
-  routine state,"start",yes
-  i yes assemble state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; lea rax,[rsp-16646144]; mov qword [stackEnd],rax; mov ecx,-11; call [GetStdHandle]; mov qword [outHandle],rax; mov rcx,rax; call [GetFileType]; cmp eax,2; jne .file; mov [isTerminal],1; .file:"
-    assemble:state.usesCores state,"call [TlsAlloc]; mov [memorySlot],eax; mov ecx,eax; mov rdx,block; call [TlsSetValue]"
-    assemble state,"leave; ret"
-  routine state,"finish",yes
-  assemble:yes state,"sub rsp,40; call flush; mov ecx,[exitCode]; call [ExitProcess]"
-  routine state,"wordAt",yes
-  -- the word at position ecx, or 0. The program's own name is 0
-  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; mov [rbp-4],ecx; mov ecx,1; call [_configure_narrow_argv]; call [__p___argc]; mov ecx,[rax]; xor eax,eax; cmp [rbp-4],ecx; jge .end; call [__p___argv]; mov rax,[rax]; mov ecx,[rbp-4]; mov rax,[rax+rcx*8]; .end: leave; ret"
   routine state,"wordText",yes
   -- puts the word at position ecx in the text at r8 with the type in rdx
   i yes assemble state,"push rbx; push rsi; mov rbx,r8; mov rsi,rdx; mov [rbx],0; call wordAt; test rax,rax; je .end; mov rdx,rsi; mov r8,rax"
@@ -7501,18 +7968,10 @@ addFileRoutines state::compiler:  --| files, typed lines, and the words after th
   assemble:yes state,"xor ecx,ecx; mov edx,[inAt]; .next: cmp edx,[inCount]; jge .end; movzx eax,byte [in+rdx]; mov byte [typed+rcx],al; inc ecx; inc edx; jmp .next; .end: mov [inAt],0; mov [inCount],0; ret"
   routine state,"backToTyped",yes
   assemble:yes state,"mov [inAt],0; mov [inCount],ecx; .next: dec ecx; js .end; movzx eax,byte [typed+rcx]; mov byte [in+rcx],al; jmp .next; .end: ret"
-  routine state,"openFile",yes
-  -- the name in rcx, how to use it in edx and what to do if it's there or not in r8d. rax is -1 if it can't
-  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,64; and rsp,-16; mov [rsp+32],r8d; mov r8d,3; xor r9d,r9d; mov [rsp+40],128; mov qword [rsp+48],0; call [CreateFileA]; leave; ret"
-  routine state,"closeFile",yes
-  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,32; and rsp,-16; call [CloseHandle]; leave; ret"
   routine state,"writeFileCommand",yes
   -- goes through the same room as w, so what's in there is shown first
   i yes assemble state,"push rbx; push rsi; push rdi; push r12; push r13; mov rbx,[rsp+64]; mov rdi,[rsp+80]; call flush; mov rcx,[rsp+48]; mov [rdi],0; call fileName; test rax,rax; je near .end"
     map assemble state,~ ("mov rcx,nameRoom; mov edx,1073741824; mov r8d,2; call openFile; cmp rax,-1; jne .open; call moveAway; mov rcx,nameRoom; mov edx,1073741824; mov r8d,2; call openFile; cmp rax,-1; je .end",".open: mov r12,[outHandle]; mov r13d,[exitCode]; mov qword [outHandle],rax; mov [exitCode],0; mov rcx,rbx; call printText; call flush; mov rcx,[outHandle]; call closeFile; xor eax,eax; cmp [exitCode],0; jne .bad; mov eax,1; .bad: mov [rdi],eax; mov qword [outHandle],r12; mov [exitCode],r13d",".end: pop r13; pop r12; pop rdi; pop rsi; pop rbx; ret")
-  routine state,"moveAway",yes
-  -- Windows can't replace a program that's running, but it can move it. That's how the compiler can make itself again
-  assemble:yes state,"push rbp; mov rbp,rsp; sub rsp,592; and rsp,-16; call [GetLastError]; cmp eax,32; jne .end; mov ecx,260; lea rdx,[rsp+32]; call [GetTempPathA]; lea rcx,[rsp+32]; mov rdx,oldWord; xor r8d,r8d; lea r9,[rsp+304]; call [GetTempFileNameA]; mov rcx,nameRoom; lea rdx,[rsp+304]; mov r8d,1; call [MoveFileExA]; .end: leave; ret"
 addIdentityRoutines state::compiler:  --| Windows identity and group checks
   s yes#bool
   routine state,"windowsAccountCommand",yes
@@ -7687,17 +8146,10 @@ addCommandRoutines state::compiler:  --| the other commands
   routine state,"mix",yes
   -- keeps eax from 0 to 255
   assemble:yes state,"xor edx,edx; test eax,eax; cmovs eax,edx; mov edx,255; cmp eax,edx; cmovg eax,edx; ret"
-  routine state,"clsCommand",yes
-  -- old terminals only clear if they're told that these codes are coming
-  i yes assemble state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; mov rcx,[outHandle]; lea rdx,[rsp+32]; call [GetConsoleMode]; test eax,eax; je .show; mov rcx,[outHandle]; mov edx,[rsp+32]; or edx,4; call [SetConsoleMode]"
-    assemble state,".show: mov cl,27; call put; mov rcx,clearWords; call printWord; mov cl,27; call put; mov rcx,topWords; call printWord; leave; jmp showText"
   routine state,"zCommand",yes
   -- a window has to keep answering while the program waits
   i yes assemble state,"push rbp; mov rbp,rsp; push rbx; push rsi; sub rsp,48; and rsp,-16; mov rax,[rbp+16]; mov ebx,[rax]; call flush; cmp ebx,err; jge .end; .next: test ebx,ebx; jle .end; mov ecx,ebx; mov rsi,[pump]; test rsi,rsi; je .last; cmp ebx,10; jle .last; call rsi; mov ecx,10; call [Sleep]; sub ebx,10; jmp .next"
     assemble state,".last: call [Sleep]; .end: mov rsi,[rbp-16]; mov rbx,[rbp-8]; leave; ret"
-  routine state,"kCommand",yes
-  i yes assemble state,"push rbp; mov rbp,rsp; sub rsp,48; and rsp,-16; call flush; mov rax,[pump]; test rax,rax; je .terminal; call rax; mov ecx,[keyCount]; test ecx,ecx; je .terminal; mov eax,[keys]; dec ecx; mov [keyCount],ecx; xor edx,edx"
-    map assemble state,~ (".move: cmp edx,ecx; jge .end; mov r8d,[keys+rdx*4+4]; mov [keys+rdx*4],r8d; inc edx; jmp .move",".terminal: call [_kbhit]; mov ecx,eax; mov eax,err; test ecx,ecx; je .end; call [_getch]; cmp eax,255; ja .bad; movzx eax,byte [charOf+rax]; jmp .end; .bad: mov eax,err; .end: mov rcx,[rbp+16]; mov [rcx],eax; leave; ret")
 --| the window. Its numbers are explained at docs.microsoft.com, under the name of each thing that's called
 addWindowRoutines state::compiler:
   s yes#bool
@@ -7854,6 +8306,7 @@ addRemembered state::compiler:
     addKey state,"backspace",8
     addKey state,"escape",27
     addBytes state,state.data,0,1
+windowsImports state::compiler:
   map addFrom state,"kernel32.dll",~ ("GetProcessHeap,GetModuleHandleA,HeapAlloc,HeapFree,GetStdHandle,GetFileType,WriteFile,ReadFile,CreateFileA,CloseHandle,GetLastError,GetTempPathA,GetTempFileNameA,MoveFileExA,ExitProcess,Sleep,GetConsoleMode,SetConsoleMode,QueryPerformanceCounter,QueryPerformanceFrequency","CreateThreadpool,SetThreadpoolStackInformation,SetThreadpoolThreadMaximum,CreateThreadpoolWork,SubmitThreadpoolWork,WaitForThreadpoolWorkCallbacks,CloseThreadpoolWork,GetActiveProcessorCount,TlsAlloc,TlsGetValue,TlsSetValue,GetTickCount64,MultiByteToWideChar,WideCharToMultiByte,GetFullPathNameW,GlobalFree,GetConsoleWindow","GetOverlappedResultEx,CancelIoEx,GetOverlappedResult","LocalFree")
   addFrom state,"gdiplus.dll","GdiplusStartup,GdipCreateBitmapFromFile,GdipGetImageWidth,GdipGetImageHeight,GdipBitmapLockBits,GdipBitmapUnlockBits,GdipDisposeImage,GdiplusShutdown"
   addFrom state,"ucrtbase.dll","sin,cos,tan,asin,acos,atan,atan2,log,floor,ceil,round,pow,fmod,strtod,__stdio_common_vsprintf,_configure_narrow_argv,__p___argc,__p___argv,_kbhit,_getch"
@@ -7935,11 +8388,11 @@ addLanguage state::compiler:  --| every word and command in the language
   addCommand state,"windowsAccount",(4),(true)  --| `windowsAccount account` Writes the current Windows account as DOMAIN\\name. It's empty if Windows can't supply the name or it doesn't fit.
   --| Checks the current Windows access token for an enabled group. Use a qualified group name or a numeric SID like "S-1-1-0". The bool is true if enabled, false if absent or disabled, and err if the lookup or check fails. This isn't a live directory query.
   addCommand state,"inGroup",(4,3),(false,true)  --| `inGroup "DOMAIN\\Readers",member`
-  --| Opens one Windows HTTP.sys listener with "kerberos" or "negotiate". Needs a bound TLS certificate and permission to register the URL prefix. The bool says if it opened.
+  --| Opens one HTTPS listener. Windows uses HTTP.sys. Linux requires HALTRON_TLS_CERT, HALTRON_TLS_KEY and a Kerberos service keytab. Both Linux modes require Kerberos.
   addCommand state,"httpsListen",(4,4,3),(false,false,true)  --| `httpsListen "https://app.example.org:8443/","kerberos",ok`
   --| Waits 0–60000 ms for an authenticated GET. The target includes the query. Returns `true` when a reply is required, `false` on timeout or automatic handling, and `err` on failure.
   addCommand state,"httpsGet",(0,4,3),(false,true,true)  --| `httpsGet 5000,target,ready`
-  --| Checks the authenticated caller's group membership between `httpsGet` and `httpsReply`. Returns `err` without a pending caller.
+  --| Checks the authenticated caller's group membership using the Windows token or Linux GSSAPI and NSS between `httpsGet` and `httpsReply`. Returns `err` without a pending caller.
   addCommand state,"callerInGroup",(4,3),(false,true)  --| `callerInGroup "DOMAIN\\Readers",allowed`
   --| Sends one response with status 200–599 and up to 65536 characters. Returns the send status and always clears caller state.
   addCommand state,"httpsReply",(0,4,3),(false,false,true)  --| `httpsReply 200,"hello",ok`
@@ -7963,6 +8416,8 @@ addLanguage state::compiler:  --| every word and command in the language
   --| Reports relative motion (positive right and down) and left-button state. Escape releases pointer capture. Click to recapture.
   addCommand state,"m",(0,0,3),(true,true,true)  --| `m moveX,moveY,click`
   addCommand state,"c",(0,0,0,0),(false,false,false,true)  --| `c 255,128,0,orange` Mixes a color from red, green and blue, and puts it in `orange`, an `int`. Each one goes from 0 to 255.
+  addCommand state,"linuxHost",(3),(true)  --| `linuxHost native` Sets a Boolean to true on Linux and false on Windows.
+  addCommand state,"writeProgram",(4,4,3),(false,false,true)  --| `writeProgram path,image,ok` Writes executable bytes. Linux replaces the destination by rename after completing the write.
 setUp state::compiler:  --| fills in what the language starts with
   s place#int
   s state.failed=false,state.isCounting=false,state.goal="",state.isSplitting=false,state.usesCores=false,state.isPlanning=false,state.isQuiet=false
@@ -8157,7 +8612,9 @@ prepareGraphics state::compiler:
     s state.lines[index].place=index
     s:index<state.firstTest+state.lines.len-original state.lines[index].number=0
   s state.firstTest=state.firstTest+state.lines.len-original
-compileLines state::compiler:  --| compiles the lines that were read
+compileLines state::compiler:
+  compileTarget state,false
+compileTarget state::compiler,linux::bool:  --| compiles the lines that were read
   i state.failed=false wrapBranches state
   i state.failed=false prepareGraphics state
   i state.failed=false checkLines state
@@ -8165,12 +8622,15 @@ compileLines state::compiler:  --| compiles the lines that were read
   i state.failed=false checkSlots state,false
   i state.failed=false findChanges state
   i state.failed=false checkSlots state,true
-  i state.failed=false compile state
+  compile:state.failed=false state,linux
 --| file: the program to build. what: cost to write a cost report instead, or coverage for tests that show which lines they run
-main file::[char,300],what::[char,10]:
-  s state#compiler,name#[char,320]
+main file::[char,300],what::[char,10],target::[char,10]:
+  s state#compiler,name#[char,320],native#bool
+  linuxHost native
+  s:what="linux"|what="windows" target=what,what=""
+  s linux=target="linux"|target=""&native#bool
   findProgram file,state.fileName,isTest#bool
-  i file=""|what!=""&what!="cost"&(what!="coverage"|isTest=false) w "use: haltron prog.halt\nor:  haltron prog.test.halt\nor:  haltron prog.halt cost\nor:  haltron prog.test.halt coverage\n"
+  i file=""|target!=""&target!="linux"&target!="windows"|what!=""&what!="cost"&(what!="coverage"|isTest=false) w "use: haltron prog.halt [linux or windows]\nor:  haltron prog.test.halt [coverage]\nor:  haltron prog.halt cost\n"
     HALT
   readFile state.fileName,state.source,ok#bool
   i ok=false w "can't open ",state.fileName,'\n'
@@ -8181,13 +8641,19 @@ main file::[char,300],what::[char,10]:
   i isTest&state.failed=false readTests state,file,ok
     i ok=false w "can't open ",file,'\n'
       HALT
-  compileLines state
+  compileTarget state,linux
   i state.failed=false&what="cost" showCosts state
   i state.failed w state.error
     HALT
   i what="cost" nameOutput state,file,".cost.html",name
-  e i what="coverage" nameOutput state,state.fileName,".coverage.exe",name
-  e nameOutput state,file,".exe",name
-  writeFile name,state.file,ok
+    writeFile name,state.file,ok
+  e s suffix=""#[char,20]
+    s:what="coverage" suffix=".coverage"
+    concat:linux=false suffix,".exe"
+    i what="coverage" nameOutput state,state.fileName,suffix,name
+    e nameOutput state,file,suffix,name
+    i name=file|name="" w "output would replace the source\n"
+      HALT
+    writeProgram name,state.file,ok
   i ok=false w "can't write ",name,'\n'
   e i what="cost" w "made ",name,'\n'

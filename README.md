@@ -160,7 +160,7 @@ main:
 
 The [docs](https://larzp123.github.io/Haltron/words.html) list every word.
 
-## Windows sign-in
+## Identity and authenticated HTTPS
 
 `windowsAccount` writes the account running the program, or empty text if the name doesn't fit or can't be read. `inGroup` checks the current Windows access token. A group change can require a fresh sign-in. Use a qualified name like `"CONTOSO\\Readers"` or a numeric SID. Only `true` grants access. A missing or disabled SID gives `false` and a failed lookup or check gives `err`.
 
@@ -183,7 +183,23 @@ main:
 
 ### Checking a remote caller
 
-A standalone program can use Windows HTTP.sys. The machine needs a trusted certificate bound to the HTTPS port and permission for the program's account to register the exact URL prefix. For Kerberos, the DNS name and HTTP service principal must match the server's Windows identity. The commands don't change those settings.
+On Windows a standalone program uses HTTP.sys. The machine needs a trusted certificate bound to the HTTPS port and permission for the program's account to register the exact URL prefix. For Kerberos, the DNS name and HTTP service principal must match the server's Windows identity. The commands don't change those settings.
+
+On Linux the same commands use OpenSSL 3 and MIT Kerberos GSSAPI. Both `"kerberos"` and `"negotiate"` require a completed Kerberos exchange. The server never uses NTLM or accepts a username supplied in a header. The Linux listener accepts one HTTP/1.1 GET per TLS connection on the first local IPv4 address resolved for the explicit hostname.
+
+For `https://app.example.org:8443/`, configure a certificate for `app.example.org` and a keytab containing `HTTP/app.example.org` in the system's default Kerberos realm. Give the service account read access to the PEM chain, unencrypted PEM private key and keytab. Keep the key and keytab private to the service. Set these variables in the server's environment before launching it.
+
+```sh
+export HALTRON_TLS_CERT=/etc/haltron/fullchain.pem
+export HALTRON_TLS_KEY=/etc/haltron/privkey.pem
+export KRB5_KTNAME=FILE:/etc/haltron/http.keytab
+./haltron server.halt
+./server
+```
+
+If `KRB5_KTNAME` is omitted, MIT Kerberos uses the default keytab. Missing credentials, an unreadable certificate, a mismatched key or a failed bind makes `httpsListen` return `false`.
+
+On Linux, use a group name recognized by the host's Name Service Switch (NSS). For example, replace `"CONTOSO\\Readers"` below with `"readers@example.org"` if that is the name shown by `getent group`. For AD groups, configure the host's Kerberos principal mapping and an NSS provider such as SSSD. The mapped user must resolve through `getent passwd`. Failed lookups return `err`. Grant access only on `true`.
 
 This example handles up to ten requests or timeouts. `httpsGet` waits 0 to 60000 milliseconds per call. It returns `false` for a timeout or a request it answered itself, including a 401 sign-in challenge. It returns `err` on failure. Only `true` makes the caller available. The target includes the query string.
 
@@ -200,7 +216,7 @@ main:
   httpsClose
 ```
 
-`httpsListen` accepts the same two modes as the client. Use one listener and reply before reading again. `callerInGroup` checks the token Windows authenticated for this request. It gives `err` without a caller. `httpsReply` sends a status from 200 to 599 and up to 65536 characters of plain text. It releases the caller even on failure. `httpsClose` closes the listener and any outstanding request.
+`httpsListen` accepts the same two modes as the client. Use one listener and reply before reading again. `callerInGroup` checks the authenticated caller for this request. It gives `err` without a caller. `httpsReply` sends a status from 200 to 599 and up to 65536 characters of plain text. It releases the caller even on failure. `httpsClose` closes the listener and any outstanding request.
 
 ## Types
 
@@ -394,7 +410,36 @@ The mapper receives the three vertices and their screen weights at the pixel cen
 
 ## Use it
 
-Haltron runs on 64 bit Windows and makes programs for it. Download [haltron.exe](https://github.com/LarzP123/HaltTron/releases/latest/download/haltron.exe) and put it in the same folder as your code. There's nothing else to install. This builds `hello.exe`, or shows what's wrong and on which line:
+Haltron targets x86-64 Windows and Linux. Use the compiler for your host.
+
+### Linux
+
+Download [haltron](https://github.com/LarzP123/HaltTron/releases/latest/download/haltron) for x86-64 Linux with glibc. Make it executable once.
+
+```sh
+chmod +x haltron
+./haltron hello.halt
+./hello
+```
+
+The compiler writes ELF executables directly. A Linux executable uses the source filename without the `.halt` suffix. Run `./haltron haltron.halt` to rebuild the compiler in place. The running compiler keeps its original executable until the new one is ready.
+
+### Cross-compilation
+
+Both compilers build from the same [haltron.halt](haltron.halt). Omit the target to build for the current host. To build for the other platform, run the corresponding command.
+
+```sh
+./haltron.exe hello.halt linux
+./haltron hello.halt windows
+```
+
+When transferring an ELF file from Windows, run `chmod +x hello` on Linux. The Windows target produces `hello.exe`. The same targets work for the compiler source and test programs.
+
+Linux programs load shared libraries according to the commands they use. Graphics use X11, dialogs use GTK 3, image decoding uses GdkPixbuf and ordinary HTTP requests use libcurl. The HTTPS listener uses OpenSSL 3 and MIT Kerberos. `windowsAccount` returns empty text, the local Windows group check returns `err`, and `authRequest` returns `err` without sending credentials. Linux executes independent work serially.
+
+### Windows
+
+Download [haltron.exe](https://github.com/LarzP123/HaltTron/releases/latest/download/haltron.exe) and put it in the same folder as your code. There's nothing else to install. This builds `hello.exe`, or shows what's wrong and on which line:
 
 ```sh
 ./haltron.exe hello.halt
@@ -414,7 +459,7 @@ Then run it. Anything after its name goes to `main`:
 
 It has the worst case of every subroutine with constants, like `O(5 × rows × columns)` using the names in your code, the bound of each variable, and the max ops, runs and share of each line, colored by share. Every loop and self-call has a limit, so every bound is a hard limit. [Report for the compiler](https://larzp123.github.io/Haltron/cost.html).
 
-The compiler is written in Haltron and compiles itself. It writes the machine code into an exe, and leaves out every check it can prove isn't needed: for `null` and `err`, for positions outside an array, for growing one, and for a call limit that can't be reached. The lines of a short subroutine go straight into the ones that call it, what stays the same in a loop is worked out once before it, and simple loops do four turns at once.
+The compiler is written in Haltron and compiles itself. It generates x86-64 machine code and leaves out every check it can prove isn't needed: for `null` and `err`, for positions outside an array, for growing one, and for a call limit that can't be reached. The lines of a short subroutine go straight into the ones that call it, what stays the same in a loop is worked out once before it, and simple loops do four turns at once.
 
 Calls right after each other run at the same time on different cores if none of them uses something another one changes, and if they're long enough to be worth it:
 
@@ -470,7 +515,7 @@ Coverage also tracks each type and each of its fields. If a test reads or writes
 
 Run `./haltron.exe docs.test.halt` and `./docs.test.exe` from the repository root to test documentation rendering without overwriting pages. CI runs both suites and uploads both coverage reports.
 
-The compiler's own tests are in [haltron.test.halt](haltron.test.halt). On every pull request, GitHub builds the compiler with the last release, runs them, and sends their coverage to [Codecov](https://app.codecov.io/gh/LarzP123/HaltTron). Its [browser extension](https://docs.codecov.com/docs/the-codecov-browser-extension) shows tested lines in green and the rest in red on GitHub. After a merge it does that again and releases the new `haltron.exe`.
+The compiler's own tests are in [haltron.test.halt](haltron.test.halt). On every pull request, GitHub builds the compiler with the last release, runs them, and sends their coverage to [Codecov](https://app.codecov.io/gh/LarzP123/HaltTron). Its [browser extension](https://docs.codecov.com/docs/the-codecov-browser-extension) shows tested lines in green and the rest in red on GitHub. After a merge it does that again and releases the Windows and Linux executables.
 
 ## Docs
 

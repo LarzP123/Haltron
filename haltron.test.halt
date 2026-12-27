@@ -853,8 +853,11 @@ accountNames:
   windowsAccount tiny
   a tiny="" "don't truncate an account"
 groupChecks:
-  s member=false#bool
+  s member=false#bool,account#[char,1024]
+  windowsAccount account
   inGroup "S-1-1-0",member
+  i account="" a member=err "unavailable identity must fail closed"
+    HALT
   a member=true|member=false "Everyone can be restricted"
   inGroup "S-1-5-21-1-2-3-429496",member
   a member=false "unrelated SID"
@@ -1517,3 +1520,13 @@ rejectShortForms:
     readLines state
     compileLines state
     a state.failed sample," should fail"
+nativeImage:
+  s state#compiler
+  s state.fileName="x.halt",state.source="main:\n  linuxHost host#bool\n  w host\n"
+  setUp state
+  readLines state
+  compileTarget state,true
+  a state.error="" "Linux compilation failed ",state.error
+  a state.file[0]=state.bytes[127]&state.file[1]='E'&state.file[2]='L'&state.file[3]='F' "missing ELF magic"
+  a state.file[4]=state.bytes[2]&state.file[5]=state.bytes[1]&state.file[18]=state.bytes[62] "expected little-endian ELF64 x86-64"
+  a state.file[4096]=state.code[0] "first page contains only headers"

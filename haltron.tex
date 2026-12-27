@@ -1489,10 +1489,19 @@ succeed. A printed zero does not expose its original sign.
 \subsection{Files and devices}
 \begin{syntax}
 \begin{verbatim}
+linuxHost >B            writeProgram T,T,>B
 readFile T,>T,>B        writeFile T,T,>B        selectPath T,>T
 readImage T,>P,>B       print T,>B              print P,>B
 \end{verbatim}
 \end{syntax}
+\req \kw{linuxHost} returns true for a Linux executable and false for
+a Windows executable. Cross-compilation selects the target of the
+generated program independently of the host running the compiler.
+\req \kw{writeProgram} writes a program image and reports success.
+On Windows its behavior is that of \kw{writeFile}. On Linux it writes
+a temporary file beside the destination and renames the completed
+image into place with executable permissions. A failed write shall
+not replace the previously installed executable.
 \req \kw{readFile} reads text with CRLF normalization. \kw{writeFile}
 replaces the named file's contents. The final argument indicates success.
 The path is interpreted by the execution environment, independently
@@ -1506,7 +1515,7 @@ supports PNG, JPEG, GIF and BMP, including monochrome BMP. Row zero is
 uppermost. Fully transparent pixels become \kw{null}. No distinct alpha
 channel is retained. On decode failure or insufficient capacity the
 destination length is zero and the status is false.
-\subsection{HTTP and Windows identity}
+\subsection{HTTP and identity}
 \begin{syntax}
 \begin{verbatim}
 windowsAccount >T                 inGroup T,>B
@@ -1526,7 +1535,7 @@ entries are separated by line feeds. Redirects are returned to the caller.
 The reference profile reports \kw{err} for transport failure, response
 truncation or timeout.
 \req \kw{authRequest} takes method, authentication mode, host, target,
-body, response and status. It uses HTTPS and the current Windows identity.
+body, response and status. On Windows it uses HTTPS and the current Windows identity.
 The mode \kw{"kerberos"} restricts authentication to Kerberos.
 The mode \kw{"negotiate"} permits Windows negotiation, including NTLM.
 The program shall select an intended, trusted destination. No raw ticket
@@ -2137,6 +2146,83 @@ Simultaneously addressable variables & 5\,000\\
 \bottomrule
 \end{tabular}
 \end{center}
+\newpage
+\subsection{Linux x86-64 execution profile}
+\req The Linux profile uses the same source grammar, object model,
+integer and character representations, binary32 storage, evaluation
+rules and exceptional values as the Windows profile. External bytes
+use the character permutation above. A UTF-8 sequence can occupy
+several character positions. No Unicode normalization is performed.
+\req The compiler produces an ELF64 application for the x86-64 Linux
+ABI. Execution requires the corresponding host libraries. A failure
+to link or launch supplies no entry invocation. The runtime reserves
+a separate 16 MiB stack at entry. The checked
+activation guard and the effects of a skipped call apply as on Windows.
+Independent work may be performed serially.
+\req Command-line words are the byte strings supplied by the process
+launcher after removal of the executable name. A slash separates
+path components. Component matching observes host case sensitivity.
+A file descriptor redirected to a pipe provides the same stream
+terminators and capacity handling as a redirected file.
+\req The Linux math library supplies the real functions with the
+same argument promotion and result conversion as the Windows profile.
+The last bit can differ between host libraries. Decimal output uses
+the C locale. A delay uses a relative host wait. Interruptions may
+extend the elapsed duration.
+\req Graphics require a usable X11 display. Window key state is
+sampled while the window has focus. Save and print operations require
+an available graphical environment. Failure to open a dialog yields
+empty text for path selection and false for printing. Image formats
+are those recognized by the installed GdkPixbuf loaders. The orientation,
+capacity and transparent-pixel rules are unchanged.
+\req Ordinary HTTP exchanges use the host certificate trust store for
+HTTPS. Windows access tokens are unavailable. On Linux,
+\kw{windowsAccount} produces empty text and \kw{inGroup} returns
+\kw{err}. The Windows client command \kw{authRequest} clears the
+response and returns \kw{err} without sending an anonymous request.
+\subsection{Authenticated Linux listener}
+\req The listener uses OpenSSL 3 and MIT Kerberos GSSAPI. The prefix
+shall consist of \verb|https://|, a concrete host, an optional decimal
+port in $[1,65535]$ and a slash-terminated path. The default port is
+443. Bind the first resolved IPv4 address of the host. Do not substitute
+a wildcard address. The host shall be local to the server.
+\req Read the certificate chain and matching unencrypted private key
+from the PEM paths in \verb|HALTRON_TLS_CERT| and
+\verb|HALTRON_TLS_KEY|. Acquire acceptor credentials for
+\verb|HTTP/host| in the configured default realm using the system
+keytab selection rules, including \verb|KRB5_KTNAME|. The port is
+not part of the service principal. Failure to load these inputs or
+open the socket leaves a previously closed listener closed. Reopening
+an active listener returns false and leaves that listener intact.
+\req Require TLS 1.2 or later. Process one origin-form HTTP/1.1 GET
+per connection. Compare the Host field with the configured authority
+without regard to ASCII case and the target with the literal path
+prefix by byte. Preserve the query in the returned target. Request
+bodies, transfer coding and duplicate Host or Authorization fields
+are rejected. The header block is bounded by 65\,536 bytes.
+\req A receive waits for the socket, TLS handshake and HTTP header
+using a single monotonic deadline. A zero timeout performs a poll
+and may retain incomplete input for a later call. A positive timeout
+discards the incomplete connection on expiry. A timeout, challenge
+or handled rejection does not establish a caller. The timeout does
+not bound time spent in host authentication or directory services.
+\req Both supported modes require a complete Kerberos security
+context. A missing Negotiate token results in a 401 challenge.
+A rejected token or an incomplete exchange grants no access. Supply
+the certificate endpoint binding to GSSAPI for clients that use channel
+bindings. Include any final acceptor token in the reply. An application
+shall receive neither raw credentials nor a caller derived from
+unverified request text.
+\req During a pending request, map the authenticated principal using
+GSSAPI local-name policy. Resolve the user and the named group through
+NSS. Compare the group ID with the primary and supplementary group
+IDs of the mapped user. A successful lookup with no match returns
+false. An unavailable mapping, an unresolved name, a group list
+exceeding 65\,536 entries or absence of a pending request returns
+\kw{err}. Never substitute the server's process identity.
+\req Completion or failure of a reply, a second receive while a reply
+is pending, and closure invalidate the request identity and release
+its security context. A second reply to the same request returns false.
 \clause{Behavioral requirements (normative)}\label{contract}
 \subsection{Interpretation of requirements}
 \req A paragraph introduced by \emph{Example} or \emph{Note} is
@@ -2147,8 +2233,8 @@ or table specifying a result constrains that result even in the absence
 of the word \emph{shall}.
 \req A portable program satisfies the grammar, the accompanying
 constraints, and the stated conditions for portability. The reference
-profile additionally specifies behavior of the supplied Windows
-environment. A reference-profile observation does not by itself
+profile specifies host-dependent behavior. The Linux profile overrides
+Windows-specific requirements where stated. A reference-profile observation does not by itself
 establish a requirement on another host.
 \req A conforming implementation shall preserve the observable behavior
 specified for each accepted portable program within its documented
@@ -2292,7 +2378,7 @@ in each selected branch occurs after the recursive call returns.
 \newpage\subsection{Executable boundary cases}
 Compare the following programs in separate working directories.
 Outputs below use a logical line feed for each displayed line ending.
-The identifiers in comments identify cases in the companion runner.
+The identifiers in comments identify cases in the build workflow.
 \hd{Re-entry and aliasing}
 \begin{syntax}\footnotesize
 \begin{verbatim}
@@ -2460,14 +2546,16 @@ main:
 \end{syntax}
 Expect \kw{6,8,6}. The second increment affects temporary storage.
 \newpage\subsection{Running the examples}
-The companion \verb|check_spec.py| reads the marked examples directly
-from the adjacent LaTeX source. Run it with Python 3 on Windows in
-a directory containing the compiler, or pass the compiler path as
-the first argument.
+The build workflow extracts the marked examples from the LaTeX
+source on Windows and Linux. It uses a fresh directory for the suite
+and compiles each program to a distinct executable. The two invocations
+below show the native self-compilation step on each platform.
 \begin{verbatim}
-python check_spec.py .\haltron.exe
+./haltron.exe haltron.halt
+./haltron haltron.halt
 \end{verbatim}
-Each case uses a fresh working directory. A positive case requires
+Each host compares successive generations byte for byte.
+A positive case requires
 successful translation, normal exit, no standard error and the
 specified output after CRLF normalization. A negative case requires
 the expected diagnostic category and no executable. The runner uses
