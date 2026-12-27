@@ -148,7 +148,15 @@ jobs:
           umask 077
           kdc=
           server=
+          stage="realm setup"
           cleanup() {
+            status=$?
+            if (( status != 0 )); then
+              echo "::error::Kerberos HTTPS test failed during $stage (exit $status)"
+              for log in kdc.log server.log; do
+                if [[ -f "$log" ]]; then tail -n 12 "$log"; fi
+              done
+            fi
             if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi
             if [ -n "$kdc" ]; then kill "$kdc" 2>/dev/null || true; fi
             wait || true
@@ -162,6 +170,8 @@ jobs:
            default_realm = HALTRON.TEST
            dns_lookup_kdc = false
            dns_canonicalize_hostname = false
+           # Keep HTTP/localhost identical even when the runner has a DNS search suffix.
+           qualify_shortname = ""
            rdns = false
           [realms]
            HALTRON.TEST = {
@@ -185,11 +195,21 @@ jobs:
           done
           kadmin.local -q "ktadd -k $PWD/server.keytab HTTP/localhost" >/dev/null
           kadmin.local -q "ktadd -k $PWD/client.keytab $(id -un)" >/dev/null
+          stage="KDC startup"
           krb5kdc -n >kdc.log 2>&1 &
           kdc=$!
           export HALTRON_TLS_CERT=$PWD/cert.pem HALTRON_TLS_KEY=$PWD/key.pem
-          openssl req -x509 -newkey rsa:2048 -nodes -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -days 1 -keyout key.pem -out cert.pem 2>/dev/null
-          kinit -kt "$PWD/client.keytab" "$(id -un)"
+          stage="TLS certificate generation"
+          openssl req -x509 -newkey rsa:2048 -nodes -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -days 1 -keyout key.pem -out cert.pem 2>cert.log || { cat cert.log; exit 1; }
+          stage="Kerberos sign-in"
+          for attempt in {1..50}; do
+            kill -0 "$kdc"
+            if kinit -kt "$PWD/client.keytab" "$(id -un)" 2>kinit.log; then break; fi
+            if (( attempt == 50 )); then cat kinit.log; exit 1; fi
+            sleep .1
+          done
+          kvno -k "$PWD/server.keytab" -S HTTP localhost
+          stage="compiling the listener"
           cat > integration.halt <<'HALT'
           main member::[char,100],other::[char,100],mode::[char,20]:
             s ok,allowed#bool,target#[char,128]
@@ -224,29 +244,42 @@ jobs:
             httpsClose
           HALT
           ./haltron integration.halt
-          test "$(HALTRON_TLS_KEY=missing ./integration users root kerberos)" = 'listen failed'
-          request() {
-            /usr/bin/curl -4 --noproxy '*' --max-time 6 --cacert cert.pem -sS -D headers -o body -w '%{http_code}' "$@"
+          stage="rejecting a missing TLS key"
+          HALTRON_TLS_KEY=missing ./integration users root kerberos > server.log
+          grep -Fxq 'listen failed' server.log
+          expect_status() {
+            local expected=$1 actual
+            stage="$mode $2"
+            shift 2
+            actual=$(/usr/bin/curl -q -4 --http1.1 --noproxy '*' --max-time 6 --cacert cert.pem -sS -D headers -o body -w '%{http_code}' "$@")
+            echo "$stage returned HTTP $actual (expected $expected)"
+            [[ "$actual" == "$expected" ]]
           }
           for mode in kerberos negotiate; do
+            stage="$mode listener startup"
             : > server.log
             ./integration "$(id -gn)" root "$mode" > server.log &
             server=$!
             for i in {1..100}; do
-              if grep -q '^poll false' server.log; then break; fi
+              if grep -Fxq 'poll false' server.log; then break; fi
+              kill -0 "$server"
               sleep .05
             done
-            grep -q '^poll false' server.log
+            grep -Fxq 'poll false' server.log
             url='https://localhost:18443/app/hello?x=y'
-            test "$(request "$url")" = 401
+            expect_status 401 "unauthenticated GET" "$url"
+            stage="$mode Negotiate challenge"
             grep -qi '^WWW-Authenticate: Negotiate' headers
-            test "$(request -H 'Authorization: Negotiate AAAA' "$url")" = 403
-            test "$(request -H 'Host: wrong.invalid' "$url")" = 403
-            test "$(request https://localhost:18443/elsewhere)" = 403
-            test "$(request -X POST "$url")" = 405
-            test "$(request --negotiate -u : "$url")" = 200
+            expect_status 403 "malformed token" -H 'Authorization: Negotiate AAAA' "$url"
+            expect_status 403 "wrong host" -H 'Host: wrong.invalid' "$url"
+            expect_status 403 "wrong path" https://localhost:18443/elsewhere
+            expect_status 405 "unsupported method" -X POST "$url"
+            expect_status 200 "authenticated GET" --negotiate -u : "$url"
+            stage="$mode mutual authentication"
             grep -qi '^WWW-Authenticate: Negotiate ' headers
+            stage="$mode request target"
             test "$(cat body)" = '/app/hello?x=y'
+            stage="$mode group and cleanup checks"
             wait "$server"
             server=
             printf '%s\n' 'poll false' 'member true' 'other false' 'unknown err' 'sent true' 'after err' 'duplicate false' 'closed err' > expected
